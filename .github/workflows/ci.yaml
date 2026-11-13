@@ -40,4 +40,6 @@ jobs:
         run: script/build
 
       - name: Test
-        run: script/test
+        # The suites mostly wait on subprocesses and timers, so more workers than the
+        # runner has cores shortens the run.
+        run: nproc && script/test --maxWorkers=8
