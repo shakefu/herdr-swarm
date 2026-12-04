@@ -466,50 +466,60 @@ export default class AcpNew extends View {
       .bg(t.popover)
       .text_color(t.foreground)
       .text_size(13)
-      .child(h_flex().items_center().child(div().flex_1().text_size(15).font_semibold().child("New agent")).child(div().text_size(11).text_color(t.dim).child("Esc")))
-      .child(this.field(t, choosing ? `${LABEL[choosing]} for ${this.agent}` : "Agent"))
-      .when(this.agents === null, (el) =>
-        el.child(
-          v_flex()
-            .gap(2)
-            .px(8)
-            .py(6)
-            .rounded(7)
-            .bg(t.raised)
-            .text_size(11.5)
-            .child(div().text_color(t.blocked).child("herdr-swarm is not installed, so only the mock is available."))
-            .child(div().text_size(11).text_color(t.dim).child(this.missing ?? ""))
-            .child(div().text_color(t.muted).child(INSTALL)),
-        ),
-      )
-      .when(Boolean(this.failure), (el) => el.child(div().px(8).py(6).rounded(7).bg(t.raised).text_size(11.5).text_color(t.blocked).child(`herdr-swarm agents --json failed: ${this.failure}`)))
-      .child(div().h(this.agents ? Math.min(5, this.agents.length) * 27 + 4 : 30).flex_none().flex().child((choosing ? this.valueList(t, choosing) : this.agentList(t)).w_full()))
-      .child(this.selectors(t))
-      .child(this.field(t, "Task"))
-      .child(box(this.taskFocused).flex_none().px(8).py(4).child(Textarea.new(this.task).w_full().text_size(12.5).text_color(t.foreground)))
+      .child(h_flex().flex_none().items_center().child(div().flex_1().text_size(15).font_semibold().child("New agent")).child(div().text_size(11).text_color(t.dim).child("Esc")))
       .child(
-        h_flex()
-          .gap(16)
-          .items_end()
-          .child(
-            v_flex()
-              .gap(6)
-              .child(this.field(t, "Permissions"))
-              .child(h_flex().gap(6).child(this.radio(t, "acp-new-bypass", "Bypass", "bypass", "answers itself")).child(this.radio(t, "acp-new-parent", "Parent", "parent", "asks you"))),
+        // The fields scroll between the pinned title and buttons: a notice or
+        // a long agent list must not push Spawn out of the fixed-size dialog.
+        v_flex()
+          .id("acp-new-body")
+          .flex_1()
+          .min_h(0)
+          .overflow_y_scrollbar()
+          .gap(8)
+          .child(this.field(t, choosing ? `${LABEL[choosing]} for ${this.agent}` : "Agent"))
+          .when(this.agents === null, (el) =>
+            el.child(
+              v_flex()
+                .gap(2)
+                .px(8)
+                .py(6)
+                .rounded(7)
+                .bg(t.raised)
+                .text_size(11.5)
+                .child(div().text_color(t.blocked).child("herdr-swarm is not installed, so only the mock is available."))
+                .child(div().text_size(11).text_color(t.dim).child(this.missing ?? ""))
+                .child(div().text_color(t.muted).child(INSTALL)),
+            ),
           )
+          .when(Boolean(this.failure), (el) => el.child(div().px(8).py(6).rounded(7).bg(t.raised).text_size(11.5).text_color(t.blocked).child(`herdr-swarm agents --json failed: ${this.failure}`)))
+          .child(div().h(this.agents ? Math.min(5, this.agents.length) * 27 + 4 : 30).flex_none().flex().child((choosing ? this.valueList(t, choosing) : this.agentList(t)).w_full()))
+          .child(this.selectors(t))
+          .child(this.field(t, "Task"))
+          .child(box(this.taskFocused).flex_none().px(8).py(4).child(Textarea.new(this.task).w_full().text_size(12.5).text_color(t.foreground)))
           .child(
-            v_flex()
-              .flex_1()
-              .min_w(0)
-              .gap(6)
-              .child(this.field(t, "Folder"))
-              .child(box(this.folderFocused).h(28).px(8).flex().items_center().child(Input.new(this.folder).w_full().h_full().text_size(12).text_color(t.foreground))),
-          ),
+            h_flex()
+              .gap(16)
+              .items_end()
+              .child(
+                v_flex()
+                  .gap(6)
+                  .child(this.field(t, "Permissions"))
+                  .child(h_flex().gap(6).child(this.radio(t, "acp-new-bypass", "Bypass", "bypass", "answers itself")).child(this.radio(t, "acp-new-parent", "Parent", "parent", "asks you"))),
+              )
+              .child(
+                v_flex()
+                  .flex_1()
+                  .min_w(0)
+                  .gap(6)
+                  .child(this.field(t, "Folder"))
+                  .child(box(this.folderFocused).h(28).px(8).flex().items_center().child(Input.new(this.folder).w_full().h_full().text_size(12).text_color(t.foreground))),
+              ),
+          )
+          .when(Boolean(this.error), (el) => el.child(div().text_size(11.5).text_color(t.blocked).child(this.error))),
       )
-      .when(Boolean(this.error), (el) => el.child(div().text_size(11.5).text_color(t.blocked).child(this.error)))
-      .child(div().flex_1())
       .child(
         h_flex()
+          .flex_none()
           .items_center()
           .gap(8)
           .child(this.shepherdSwitch(t))
