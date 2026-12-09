@@ -1891,7 +1891,12 @@ picks from it.
   results other people published, one per model with no effort stated;
   what it restates from Vals is read from Vals instead). BenchLM is CC
   BY-NC 4.0, so `data/tiers.json` is not for commercial use while it is
-  a source; taking it out is one entry in `SOURCES`. Only results that
+  a source; taking it out is one entry in `SOURCES`. Two more carry the
+  time a task takes beside its score: Terminal-Bench's leaderboard page
+  (rows in the page data, one per agent, model and effort, with dollars
+  and seconds per trial) and LiveBench (a CSV of scores per category and
+  one of seconds in model calls per task). Neither states a licence.
+  Only results that
   are a share or a percentage are used. A page or file that changes shape
   yields nothing, and the build fails under fifty entries rather than
   write a thin table.
@@ -1921,14 +1926,15 @@ picks from it.
 - The floor (`method.floor`, `floorAbility`): the ability under which a
   model is not worth running as a coding agent. It is read from the long
   agentic benchmarks the best models do not yet saturate (Terminal-Bench
-  4, FrontierSWE, DeepSWE, SRE-bench): each one's pass rate follows a
+  4, FrontierSWE, DeepSWE, SRE-bench, LiveBench's long agentic tasks): each one's pass rate follows a
   line in logit against ability, and the floor is where their mean rate
-  is a fifth of the best model's (`--floor-share`). The solved benchmarks
+  is 15% of the best model's (`--floor-share`). The solved benchmarks
   cannot show it: on SWE-bench Verified a model two errors under the
-  floor still passes most tasks. The share is a judgement, not a finding;
-  on 2026-12-08 a fifth put the floor at 0.37, with `gpt-5-3-codex` and
-  `gemini-3-5-flash` just over it and `claude-sonnet-4-6` and `gpt-5-2`
-  just under.
+  floor still passes most tasks. The share is a judgement, set against
+  experience: on 2026-12-08 it put the floor at 0.23, with
+  `claude-opus-4-6`, `claude-sonnet-4-6` and `glm-5-2` over it (still
+  useful) and `gpt-5-2`, `claude-opus-4-5`, `kimi-k2-6` and
+  `gemini-3-flash` under it (not worth running now).
 - Models released in the eighteen months before the build are fitted
   (`--since`). A model no source dates is left out.
 
@@ -1974,6 +1980,13 @@ at the pick.
   the bar, and the pick among models is weighted by `cost ** -costPull`
   (1 by default; 0 picks evenly). An entry no benchmark priced takes its
   model's dearest known price.
+- `fast`: among the models that clear the bar, prefer the quicker: the
+  weight is also `latency ** -2`. Cost still weighs, because speed is
+  sold: a fast mode at six times the price for under twice the speed
+  should lose to a model that is simply quick. Not at `frontier`.
+  Latency is seconds per task as the benchmarks ran it, so it is the
+  speed of a model at a provider's ordinary service, not of a paid mode,
+  which no benchmark lists under its own name.
 - `count`: several picks, each of a different lab while labs last: a
   review by a second model is worth less from the first one's sibling.
   `avoid`: models whose labs are passed over ("not the one that wrote

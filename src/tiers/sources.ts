@@ -32,6 +32,16 @@ export const SOURCES = {
     url: "https://benchlm.ai/data",
     license: "CC BY-NC 4.0",
   },
+  tbench: {
+    name: "Terminal-Bench",
+    url: "https://www.tbench.ai/leaderboard/terminal-bench/2.0",
+    license: "not stated",
+  },
+  livebench: {
+    name: "LiveBench",
+    url: "https://livebench.ai",
+    license: "not stated",
+  },
 } satisfies Record<string, SourceInfo>;
 
 /** What a result set also says about its models. */
@@ -66,6 +76,28 @@ export async function fetchSources(cache: string): Promise<void> {
   mkdirSync(benchlm, { recursive: true });
   for (const file of ["models.json", "benchmarks.json"])
     writeFileSync(path.join(benchlm, file), await download(`${SOURCES.benchlm.url}/${file}`));
+
+  const tbench = path.join(cache, "tbench");
+  mkdirSync(tbench, { recursive: true });
+  writeFileSync(path.join(tbench, "leaderboard.html"), await download(SOURCES.tbench.url));
+
+  // LiveBench names a folder per release; the newest is the largest date its script mentions.
+  const livebench = path.join(cache, "livebench");
+  mkdirSync(livebench, { recursive: true });
+  const home = (await download(SOURCES.livebench.url)).toString("utf8");
+  const script = /src="\.?\/?(static\/js\/main\.[^"]+\.js)"/.exec(home)?.[1];
+  if (!script) throw new Error("livebench: no main script on the home page");
+  const bundle = (await download(`${SOURCES.livebench.url}/${script}`)).toString("utf8");
+  const release = [...bundle.matchAll(/\b20\d{6}\b/g)]
+    .map((m) => m[0])
+    .sort()
+    .at(-1);
+  if (!release) throw new Error("livebench: no release in its script");
+  for (const file of ["table.csv", "llm_time.csv"])
+    writeFileSync(
+      path.join(livebench, file),
+      await download(`${SOURCES.livebench.url}/data/${release}/${file}`),
+    );
 
   const vals = path.join(cache, "vals");
   mkdirSync(vals, { recursive: true });
@@ -343,6 +375,122 @@ export function parseBenchlm(models: string, benchmarks: string): Loaded {
   return loaded;
 }
 
+/**
+ * Terminal-Bench's leaderboard page. Its rows are in the page's data as an
+ * escaped JSON array, one per agent, model and effort: accuracy as a
+ * percentage, the dollars and the seconds of a trial. Of the agents that
+ * ran one model at one effort the best counts, as in the other sources;
+ * which harness a model does best in is not kept. A duration under five
+ * minutes is dropped: some rows report two minutes for billions of
+ * tokens, which is a reporting fault and not a fast model.
+ */
+export function parseTbench(html: string): Loaded {
+  const loaded: Loaded = {
+    observations: [],
+    released: new Map(),
+    names: new Map(),
+    labs: new Map(),
+  };
+  const text = html.replaceAll('\\"', '"').replaceAll("\\\\", "\\");
+  const start = text.indexOf('"rows":[');
+  if (start < 0) return loaded;
+  let depth = 0;
+  let end = -1;
+  let quoted = false;
+  for (let i = start + 7; i < text.length; i++) {
+    const c = text[i];
+    if (quoted) {
+      if (c === "\\") i++;
+      else if (c === '"') quoted = false;
+    } else if (c === '"') quoted = true;
+    else if (c === "[" || c === "{") depth++;
+    else if ((c === "]" || c === "}") && --depth === 0) {
+      end = i + 1;
+      break;
+    }
+  }
+  let rows: unknown;
+  try {
+    rows = JSON.parse(text.slice(start + 7, end));
+  } catch {
+    return loaded;
+  }
+  const best = new Map<string, Observation>();
+  for (const row of Array.isArray(rows) ? rows : []) {
+    const { metadata, metrics } = row as {
+      metadata?: Record<string, unknown>;
+      metrics?: Record<string, unknown>;
+    };
+    const label = (metadata?.["model_display"] as { label?: unknown } | undefined)?.label;
+    const accuracy = metrics?.["accuracy"];
+    if (typeof label !== "string" || typeof accuracy !== "number") continue;
+    const model = modelKey(label);
+    const stated = String(metadata?.["reasoning_effort"] ?? "").toLowerCase();
+    const effort = EFFORTS.has(stated) ? stated : "unknown";
+    const key = `${model}|${effort}`;
+    if ((best.get(key)?.score ?? -1) >= accuracy / 100) continue;
+    const trials = metrics?.["n_trials"];
+    const spent = metrics?.["total_cost_usd"];
+    const seconds = metrics?.["avg_trial_duration_sec"];
+    const cost =
+      typeof spent === "number" && typeof trials === "number" && trials > 0 ? spent / trials : 0;
+    if (!loaded.names.has(model)) loaded.names.set(model, label);
+    const org = (metadata?.["model_org"] as { label?: unknown } | undefined)?.label;
+    if (typeof org === "string") loaded.labs.set(model, labKey(org));
+    if (typeof metadata?.["date"] === "string" && !loaded.released.has(model))
+      loaded.released.set(model, metadata["date"]);
+    best.set(key, {
+      model,
+      effort,
+      bench: "tbench:terminal-bench",
+      score: accuracy / 100,
+      ...(cost > 0 ? { cost } : {}),
+      ...(typeof seconds === "number" && seconds >= 300 ? { latency: seconds } : {}),
+    });
+  }
+  // A row's date is when it was submitted, which is no model's release date.
+  loaded.released.clear();
+  loaded.observations = [...best.values()];
+  return loaded;
+}
+
+/**
+ * LiveBench's `table.csv` (a score out of 100 per category) with its
+ * `llm_time.csv` (the seconds a model spent in its own calls per task of
+ * the category; tool and retry time are not in it). An effort is written
+ * onto the end of a model's name where there is one.
+ */
+export function parseLivebench(table: string, times: string): Loaded {
+  const loaded: Loaded = {
+    observations: [],
+    released: new Map(),
+    names: new Map(),
+    labs: new Map(),
+  };
+  const seconds = new Map(parseCsv(times).map((r) => [r["model"] ?? "", r]));
+  for (const row of parseCsv(table)) {
+    const name = row["model"];
+    if (!name) continue;
+    const tail = name.slice(name.lastIndexOf("-") + 1).toLowerCase();
+    const stated = EFFORTS.has(tail) && tail !== "unknown";
+    const model = modelKey(stated ? name.slice(0, name.lastIndexOf("-")) : name);
+    loaded.names.set(model, stated ? name.slice(0, name.lastIndexOf("-")) : name);
+    for (const [category, value] of Object.entries(row)) {
+      const score = number(value);
+      if (category === "model" || score === null || score < 0 || score > 100) continue;
+      const latency = number(seconds.get(name)?.[category]);
+      loaded.observations.push({
+        model,
+        effort: stated ? tail : "unknown",
+        bench: `livebench:${category}`,
+        score: score / 100,
+        ...(latency && latency > 0 ? { latency } : {}),
+      });
+    }
+  }
+  return loaded;
+}
+
 /** Vals pages that restate other pages (its indexes) or rate something other than a model. */
 const VALS_SKIP = /(_index$|^inference_provider$|^web_search$)/;
 
@@ -353,7 +501,7 @@ const VALS_SKIP = /(_index$|^inference_provider$|^web_search$)/;
  */
 export function loadSources(cache: string): Loaded & { files: Record<string, number> } {
   const all: Loaded = { observations: [], released: new Map(), names: new Map(), labs: new Map() };
-  const files: Record<string, number> = { epoch: 0, vals: 0, benchlm: 0 };
+  const files: Record<string, number> = { epoch: 0, vals: 0, benchlm: 0, tbench: 0, livebench: 0 };
   const merge = (part: Loaded, source: string): void => {
     if (!part.observations.length) return;
     files[source] = (files[source] ?? 0) + 1;
@@ -374,6 +522,17 @@ export function loadSources(cache: string): Loaded & { files: Record<string, num
       const model = modelKey(splitEffort(r["model_version"] ?? "").name);
       if (r["date"] && !all.released.has(model)) all.released.set(model, r["date"]);
     }
+  const tbench = path.join(cache, "tbench", "leaderboard.html");
+  if (existsSync(tbench)) merge(parseTbench(readFileSync(tbench, "utf8")), "tbench");
+  const livebench = path.join(cache, "livebench");
+  if (existsSync(path.join(livebench, "table.csv")))
+    merge(
+      parseLivebench(
+        readFileSync(path.join(livebench, "table.csv"), "utf8"),
+        readFileSync(path.join(livebench, "llm_time.csv"), "utf8"),
+      ),
+      "livebench",
+    );
   const benchlm = path.join(cache, "benchlm");
   if (existsSync(path.join(benchlm, "models.json")))
     merge(

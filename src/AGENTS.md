@@ -25,11 +25,12 @@
 - `tiers/`: model selection by level; nothing in the CLI imports it
   yet. `fit.ts`: the arithmetic, pure (`modelKey`, `labKey`, `fitFactor`,
   `seeded`, `normal`). `sources.ts`: the fetch into `.cache/tiers` and the
-  parsers (`parseEpoch`, `parseVals`, `parseBenchlm`, `parseCsv`).
+  parsers (`parseEpoch`, `parseVals`, `parseBenchlm`, `parseTbench`,
+  `parseLivebench`, `parseCsv`).
   `build.ts`: what `script/tiers` runs to write `data/tiers.json`:
   `buildEntries` (ability, bootstrap error, cost), `floorAbility` and the file's shape
   (`TiersFile`, `TierEntry`). `select.ts`: `LEVELS`, `parseLevel`, `select` (a pick at a
-  level: `count`, `avoid`, `available`) and `standings` (each model's share of
+  level: `count`, `avoid`, `fast`, `available`) and `standings` (each model's share of
   picks). See "Model selection" in `docs/design.md`.
 - `rpc-server.ts`: the bridge's TCP line-JSON-RPC server: token auth,
   broadcast.

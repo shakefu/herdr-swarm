@@ -12,7 +12,14 @@ import {
   type Table,
 } from "../src/tiers/fit.ts";
 import { LEVELS, parseLevel, select, standings } from "../src/tiers/select.ts";
-import { parseBenchlm, parseCsv, parseEpoch, parseVals } from "../src/tiers/sources.ts";
+import {
+  parseBenchlm,
+  parseCsv,
+  parseEpoch,
+  parseLivebench,
+  parseTbench,
+  parseVals,
+} from "../src/tiers/sources.ts";
 
 describe("model names", () => {
   it("gives one key for the spellings the sources use", () => {
@@ -298,6 +305,29 @@ describe("select", () => {
     expect(share["alpha-mini"]).toBeGreaterThan(0.3);
   });
 
+  it("prefers the quicker models with fast, without forgetting what they cost", () => {
+    const timed: TiersFile = {
+      ...file,
+      entries: [
+        entry("slow", "a", 1.5, 1, { latency: 4 }),
+        entry("quick", "b", 1.5, 1, { latency: 0.5 }),
+        // Quicker still, at twenty times the price: a paid speed mode.
+        entry("quickest-dear", "c", 1.5, 20, { latency: 0.4 }),
+      ],
+    };
+    const of = (fast: boolean) =>
+      Object.fromEntries(
+        standings(timed, { level: "cheap", fast, random: seeded(3) }, 2000).map((s) => [
+          s.model,
+          s.share,
+        ]),
+      );
+    expect(Math.abs((of(false)["slow"] ?? 0) - (of(false)["quick"] ?? 0))).toBeLessThan(0.08);
+    expect(of(true)["quick"]).toBeGreaterThan(0.85);
+    expect(of(true)["quickest-dear"] ?? 0).toBeLessThan(0.12);
+    expect(of(true)["slow"] ?? 0).toBeLessThan(0.05);
+  });
+
   it("gives several picks different labs while labs last", () => {
     const random = seeded(4);
     for (let i = 0; i < 50; i++) {
@@ -417,6 +447,86 @@ describe("sources", () => {
     expect(loaded.released.get("claude-opus-5-5")).toBe("2026-09-22");
     expect(loaded.names.get("gpt-6-2-sol")).toBe("GPT-6.2 Sol");
     expect(loaded.labs.get("claude-opus-5-5")).toBe("anthropic");
+  });
+
+  it("reads Terminal-Bench's rows out of its page data: best agent per model and effort", () => {
+    const row = (agent: string, model: string, effort: string, metrics: object) => ({
+      metadata: {
+        date: "2026-11-17",
+        agent_display: { label: agent },
+        model_display: { label: model },
+        model_org: { label: "OpenAI" },
+        reasoning_effort: effort,
+      },
+      metrics,
+    });
+    const rows = [
+      row("Codex", "GPT-6.2 Sol", "max", {
+        accuracy: 61.5,
+        n_trials: 100,
+        total_cost_usd: 250,
+        avg_trial_duration_sec: 1214,
+      }),
+      row("Other [x]", "GPT-6.2 Sol", "max", { accuracy: 50, n_trials: 100, total_cost_usd: 900 }),
+      row("Codex", "GPT-6.2 Sol", "low", {
+        accuracy: 40,
+        n_trials: 100,
+        total_cost_usd: 50,
+        avg_trial_duration_sec: 123,
+      }),
+      row("Codex", "No Score", "max", {}),
+    ];
+    const html = `<script>self.__next_f.push([1,"x:${JSON.stringify({
+      title: "t",
+      rows,
+      after: [1],
+    })
+      .replaceAll("\\", "\\\\")
+      .replaceAll('"', '\\"')}"])</script>`;
+    const loaded = parseTbench(html);
+    expect(loaded.observations).toEqual([
+      {
+        model: "gpt-6-2-sol",
+        effort: "max",
+        bench: "tbench:terminal-bench",
+        score: 0.615,
+        cost: 2.5,
+        latency: 1214,
+      },
+      // Two minutes a trial is a reporting fault: the score and the cost stay, the time goes.
+      {
+        model: "gpt-6-2-sol",
+        effort: "low",
+        bench: "tbench:terminal-bench",
+        score: 0.4,
+        cost: 0.5,
+      },
+    ]);
+    expect(loaded.labs.get("gpt-6-2-sol")).toBe("openai");
+    expect(loaded.released.size).toBe(0);
+    expect(parseTbench("<p>nothing</p>").observations).toEqual([]);
+  });
+
+  it("joins LiveBench's scores to its seconds per task", () => {
+    const table = "model,coding,long_agentic\nclaude-opus-5.5,87.1,72.8\ngpt-6-astra-high,80,\n";
+    const times = "model,coding,n_coding,long_agentic\nclaude-opus-5.5,1219.8,24,10374\n";
+    expect(parseLivebench(table, times).observations).toEqual([
+      {
+        model: "claude-opus-5-5",
+        effort: "unknown",
+        bench: "livebench:coding",
+        score: 0.871,
+        latency: 1219.8,
+      },
+      {
+        model: "claude-opus-5-5",
+        effort: "unknown",
+        bench: "livebench:long_agentic",
+        score: 0.728,
+        latency: 10374,
+      },
+      { model: "gpt-6-astra", effort: "high", bench: "livebench:coding", score: 0.8 },
+    ]);
   });
 
   it("reads the results out of a Vals page's island props", () => {

@@ -70,7 +70,7 @@ export interface TiersFile {
 
 /** The benchmarks where an agent works in a repository or a terminal. */
 const CODING =
-  /^(epoch:(terminalbench|deepswe|cursorbench|frontierswe|swe_bench_verified|mirrorcode|gso)|vals:(terminal-bench|swebench|programbench|code-migration|vibe-code|srebench|skillsbench)|benchlm:(swe|terminalBench|deepSwe|cursorBench|frontierSwe|frontierCode|programBench))/;
+  /^(epoch:(terminalbench|deepswe|cursorbench|frontierswe|swe_bench_verified|mirrorcode|gso)|vals:(terminal-bench|swebench|programbench|code-migration|vibe-code|srebench|skillsbench)|tbench:|livebench:(coding|long_agentic)|benchlm:(swe|terminalBench|deepSwe|cursorBench|frontierSwe|frontierCode|programBench))/;
 
 /**
  * The benchmarks the floor is read from: long tasks in a terminal or a
@@ -79,7 +79,7 @@ const CODING =
  * a model stops being useful.
  */
 const LONG_AGENTIC =
-  /^(vals:terminal-bench-4|benchlm:terminalBench4|epoch:frontierswe|epoch:deepswe|vals:srebench)/;
+  /^(vals:terminal-bench-4|benchlm:terminalBench4|tbench:|epoch:frontierswe|epoch:deepswe|vals:srebench|livebench:long_agentic)/;
 
 const round = (x: number, places = 3): number => Number(x.toFixed(places));
 
@@ -281,7 +281,7 @@ async function main(): Promise<void> {
       out: { type: "string", default: "data/tiers.json" },
       since: { type: "string" },
       bootstrap: { type: "string", default: "100" },
-      "floor-share": { type: "string", default: "0.2" },
+      "floor-share": { type: "string", default: "0.15" },
     },
   });
   const now = new Date();

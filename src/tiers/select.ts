@@ -46,6 +46,14 @@ export interface Request {
    * 0 picks evenly among the models that clear the bar. Default 1.
    */
   costPull?: number;
+  /**
+   * Prefer the quicker of the models that clear the bar: a pick's weight is
+   * also `latency ** -speedPull` (2 with `fast`, so half the time per task
+   * counts four times). Cost still weighs, so a mode that buys a little
+   * speed for a lot of money does not win on speed alone. Not at the
+   * frontier, where only ability counts.
+   */
+  fast?: boolean;
   /** Numbers in [0, 1); default `Math.random`. */
   random?: () => number;
 }
@@ -94,6 +102,14 @@ function pricer(file: TiersFile): (entry: TierEntry) => number {
   return (entry) => entry.cost ?? dearest.get(entry.model) ?? 1;
 }
 
+/** The time an entry takes, for weighing: its own, or its model's slowest known, or the median. */
+function timer(file: TiersFile): (entry: TierEntry) => number {
+  const slowest = new Map<string, number>();
+  for (const e of file.entries)
+    if (e.latency !== null) slowest.set(e.model, Math.max(slowest.get(e.model) ?? 0, e.latency));
+  return (entry) => entry.latency ?? slowest.get(entry.model) ?? 1;
+}
+
 /**
  * A pick at `request.level`.
  *
@@ -116,6 +132,11 @@ export function select(file: TiersFile, request: Request): Selection {
   const none = { picks: [], short: wanted, avoidIgnored: false, labRepeated: false };
   if (level === null) throw new Error(`level: ${LEVELS.join(", ")} or 0..${LEVELS.length - 1}`);
   const costOf = pricer(file);
+  const timeOf = timer(file);
+  const speedPull = request.fast ? 2 : 0;
+  // What a pick is weighed by under the frontier: lower is better.
+  const burden = (e: TierEntry): number =>
+    costOf(e) ** (request.costPull ?? 1) * timeOf(e) ** speedPull;
   const entries = field(file, request);
   if (!entries.length) return none;
   const models = new Map<string, TierEntry[]>();
@@ -143,7 +164,7 @@ export function select(file: TiersFile, request: Request): Selection {
           : []
         : own.filter((e) => drawOf(e) >= bar);
     if (!standing.length) continue;
-    const cheapest = standing.reduce((a, b) => (costOf(b) < costOf(a) ? b : a));
+    const cheapest = standing.reduce((a, b) => (burden(b) < burden(a) ? b : a));
     byModel.set(model, { entry: cheapest, draw: drawOf(cheapest) });
   }
   const avoided = new Set((request.avoid ?? []).map(modelKey));
@@ -157,7 +178,6 @@ export function select(file: TiersFile, request: Request): Selection {
   if (others.length) pool = others;
   const picks: TierEntry[] = [];
   let labRepeated = false;
-  const pull = request.costPull ?? 1;
   while (picks.length < wanted && pool.length) {
     const taken = new Set(picks.flatMap((p) => (p.lab ? [p.lab] : [])));
     const fresh = pool.filter((c) => !c.entry.lab || !taken.has(c.entry.lab));
@@ -165,7 +185,7 @@ export function select(file: TiersFile, request: Request): Selection {
     const from = fresh.length ? fresh : pool;
     let chosen = from[0];
     if (level > 0) {
-      const weights = from.map((c) => costOf(c.entry) ** -pull);
+      const weights = from.map((c) => 1 / burden(c.entry));
       let at = random() * weights.reduce((a, b) => a + b, 0);
       chosen = from.find((_, i) => (at -= weights[i] ?? 0) < 0) ?? from.at(-1);
     } else chosen = from.reduce((a, b) => (b.draw > a.draw ? b : a));
