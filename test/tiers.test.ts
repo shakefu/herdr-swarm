@@ -1,11 +1,10 @@
 import { describe, expect, it } from "vitest";
 
-import { buildEntries } from "../src/tiers/build.ts";
+import { buildEntries, monthsBefore } from "../src/tiers/build.ts";
 import {
   costShift,
   fitFactor,
   modelKey,
-  naturalBreaks,
   splitEffort,
   tierOf,
   type Observation,
@@ -97,34 +96,8 @@ describe("fitFactor", () => {
 });
 
 describe("tiers", () => {
-  it("cuts at the gaps", () => {
-    const { bounds, explained } = naturalBreaks([9, 1, 5.1, 8.8, 5, 1.2, 9.1], 3);
-    expect(bounds).toEqual([8.8, 5]);
-    expect(explained).toBeGreaterThan(0.99);
-    expect([9, 8.8, 8.7, 5, 4.9, 0].map((v) => tierOf(v, bounds))).toEqual([1, 1, 2, 2, 3, 3]);
-  });
-
-  it("keeps a weak tail from taking the cuts", () => {
-    const observations: Observation[] = [];
-    const released = new Map<string, string>();
-    const strengths = [0.9, 0.89, 0.88, 0.6, 0.59, 0.58, 0.3, 0.29, 0.02, 0.011];
-    strengths.forEach((strength, i) => {
-      released.set(`m${i}`, "2026-06-01");
-      for (let b = 0; b < 4; b++)
-        observations.push({ model: `m${i}`, effort: "high", bench: `b${b}`, score: strength });
-    });
-    const tiers = (floor: number) =>
-      buildEntries(observations, released, new Map(), {
-        since: "2026",
-        tiers: 3,
-        perTenfold: 0,
-        floor,
-      })
-        .entries.sort((a, b) => b.ability - a.ability)
-        .map((e) => e.tier);
-    // Unfloored, the two at the bottom take a tier to themselves.
-    expect(tiers(0)).toEqual([1, 1, 1, 2, 2, 2, 2, 2, 3, 3]);
-    expect(tiers(0.25)).toEqual([1, 1, 1, 2, 2, 2, 3, 3, 3, 3]);
+  it("counts a tier by the bounds a value is under", () => {
+    expect([9, 8.8, 8.7, 5, 4.9, 0].map((v) => tierOf(v, [8.8, 5]))).toEqual([1, 1, 2, 2, 3, 3]);
   });
 
   it("counts a tenth of the cost as half a tier", () => {
@@ -132,38 +105,69 @@ describe("tiers", () => {
     expect(costShift(1, 0.8, 0.5)).toBeCloseTo(-0.4);
   });
 
-  it("moves a cheap unit up a tier and a dear one down", () => {
+  it("counts months back across a year's end", () => {
+    expect(monthsBefore("2026-12-08", 2)).toBe("2026-10-08");
+    expect(monthsBefore("2026-02-08", 5)).toBe("2025-09-08");
+  });
+
+  it("sets each tier's bar at the best model of some months ago", () => {
+    // name: [released, strength, cost, benchmarks]
+    const field: Record<string, [string, number, number, number]> = {
+      lead: ["2026-11-01", 0.9, 1000, 5],
+      bar1: ["2026-09-01", 0.8, 1, 5], // the best there was two months ago
+      mid: ["2026-10-15", 0.7, 1, 5],
+      bar2: ["2026-05-01", 0.6, 1, 5], // the best there was six months ago
+      late: ["2026-11-10", 0.5, 1, 5],
+      old: ["2026-01-01", 0.4, 1, 5],
+      thin: ["2026-11-20", 0.95, 1, 4], // too few benchmarks to lead or to set a bar
+      cheap: ["2026-11-15", 0.55, 0.001, 5],
+      nearly: ["2026-11-16", 0.78, 0.001, 5],
+    };
     const observations: Observation[] = [];
-    const released = new Map<string, string>();
-    const names = new Map<string, string>();
-    // Three clusters of strength; within each, cost is flat but for two units.
-    for (let i = 0; i < 30; i++) {
-      const model = `m${i}`;
-      const strength = [0.85, 0.55, 0.2][Math.floor(i / 10)] ?? 0;
-      released.set(model, "2026-06-01");
-      names.set(model, model.toUpperCase());
-      for (let b = 0; b < 5; b++) {
-        // m10 is the best of the middle cluster, m9 the worst of the top one.
-        const score = strength + (i === 10 ? 0.06 : i === 9 ? -0.06 : (i % 10) * 0.002) + b * 0.01;
-        const cost = i === 10 ? 0.01 : i === 9 ? 100 : 1;
-        observations.push({ model, effort: "high", bench: `b${b}`, score, cost: cost * (b + 1) });
-      }
+    const released = new Map<string, string>([["ancient", "2020-01-01"]]);
+    for (const [model, [date, strength, cost, benches]] of Object.entries(field)) {
+      released.set(model, date);
+      for (let b = 0; b < benches; b++)
+        observations.push({
+          model,
+          effort: "high",
+          bench: `b${b}`,
+          score: strength + b * 0.01,
+          cost,
+        });
     }
-    released.set("old", "2024-01-01");
-    for (let b = 0; b < 5; b++)
-      observations.push({ model: "old", effort: "high", bench: `b${b}`, score: 0.5 });
-    const { entries } = buildEntries(observations, released, names, {
-      since: "2026-01-01",
-      tiers: 3,
-      perTenfold: 0.5,
-      floor: 0,
-    });
+    for (const model of ["ancient", "undated"])
+      for (let b = 0; b < 5; b++)
+        observations.push({ model, effort: "high", bench: `b${b}`, score: 0.99 });
+    const { entries, bounds } = buildEntries(
+      observations,
+      released,
+      new Map([["lead", "Lead 1"]]),
+      {
+        since: "2025-06-01",
+        now: "2026-12-01",
+        lags: [2, 6],
+        perTenfold: 0.5,
+        minEvidence: 5,
+      },
+    );
     const of = (model: string) => entries.find((e) => e.model === model);
-    expect(entries).toHaveLength(30);
-    expect(of("old")).toBeUndefined();
-    expect(of("m10")).toMatchObject({ abilityTier: 2, tier: 1, name: "M10", cost: 0.01 });
-    expect(of("m9")).toMatchObject({ abilityTier: 1, tier: 2 });
-    expect(of("m15")).toMatchObject({ abilityTier: 2, tier: 2, cost: 1, benchmarks: 5 });
+    expect(entries.map((e) => e.model).sort()).toEqual(Object.keys(field).sort());
+    expect(bounds).toEqual([of("bar1")?.ability, of("bar2")?.ability]);
+    const tiers = Object.fromEntries(entries.map((e) => [e.model, [e.abilityTier, e.tier]]));
+    expect(tiers).toEqual({
+      lead: [1, 1], // dear, and still the frontier
+      bar1: [1, 1],
+      mid: [2, 2],
+      bar2: [2, 2],
+      late: [3, 3],
+      old: [3, 3],
+      thin: [2, 2],
+      cheap: [3, 2],
+      nearly: [2, 2], // no price buys tier 1
+    });
+    expect(of("lead")).toMatchObject({ name: "Lead 1", benchmarks: 5, released: "2026-11-01" });
+    expect(of("cheap")?.cost).toBeLessThan(0.01);
   });
 });
 

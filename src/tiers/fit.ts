@@ -197,58 +197,6 @@ export function fitFactor(table: Table, opts: FitOptions): Fit {
   return { score, loading, residual };
 }
 
-/**
- * Natural breaks (Jenks): the `k - 1` cuts of `values` that leave the least
- * variance inside the groups. Returns the lowest value of every group but
- * the last, highest group first, and the share of variance the groups
- * explain.
- */
-export function naturalBreaks(
-  values: number[],
-  k: number,
-): { bounds: number[]; explained: number } {
-  const v = [...values].sort((a, b) => b - a);
-  const n = v.length;
-  if (k < 2 || n <= k) return { bounds: v.slice(0, Math.max(0, Math.min(k, n) - 1)), explained: 1 };
-  const sum = [0];
-  const squares = [0];
-  for (const x of v) {
-    sum.push((sum.at(-1) ?? 0) + x);
-    squares.push((squares.at(-1) ?? 0) + x * x);
-  }
-  const within = (i: number, j: number): number => {
-    const s = (sum[j] ?? 0) - (sum[i] ?? 0);
-    return (squares[j] ?? 0) - (squares[i] ?? 0) - (s * s) / (j - i);
-  };
-  const best: number[][] = Array.from({ length: k + 1 }, () =>
-    new Array<number>(n + 1).fill(Infinity),
-  );
-  const from: number[][] = Array.from({ length: k + 1 }, () => new Array<number>(n + 1).fill(0));
-  (best[0] as number[])[0] = 0;
-  for (let groups = 1; groups <= k; groups++) {
-    const row = best[groups] as number[];
-    const before = best[groups - 1] as number[];
-    for (let j = groups; j <= n; j++)
-      for (let i = groups - 1; i < j; i++) {
-        const total = (before[i] ?? Infinity) + within(i, j);
-        if (total < (row[j] ?? Infinity)) {
-          row[j] = total;
-          (from[groups] as number[])[j] = i;
-        }
-      }
-  }
-  const starts: number[] = [];
-  for (let groups = k, j = n; groups > 0; groups--) {
-    j = (from[groups] as number[])[j] ?? 0;
-    starts.push(j);
-  }
-  const cuts = starts.sort((a, b) => a - b).slice(1);
-  return {
-    bounds: cuts.map((i) => v[i - 1] ?? 0),
-    explained: 1 - ((best[k] as number[])[n] ?? 0) / within(0, n),
-  };
-}
-
 /** 1 for a value at or above the first bound, one more for each bound it is under. */
 export function tierOf(value: number, bounds: number[]): number {
   return 1 + bounds.filter((bound) => value < bound).length;

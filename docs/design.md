@@ -1905,18 +1905,29 @@ is generated, committed, and rebuilt by `script/tiers`.
   1, as an offset from each benchmark's mean. It is reported against the
   median unit (`cost: 0.1` is a tenth). Latency likewise; it follows cost
   only loosely (0.46), so it is its own field.
-- Tiers: natural breaks on ability into five (`abilityTier`). The weakest
-  fifth of the units do not shape the cuts (`--floor`): the sources list a
-  long tail of small models, and left in, the breaks spend tiers on
-  telling those apart and put a third of the field in tier 1. Then cost
-  moves a unit: a tenfold cost difference from the median is worth half a
-  tier (`--per-tenfold`), so a cheap unit high in tier 3 becomes tier 2
-  and a dear one low in tier 1 becomes tier 2. `tier` is the result.
+- Tiers are distances behind the frontier in time, not shares of the
+  field. Tier 1 is at least as good as the best model that existed two
+  months ago; tier 2 as the best of five months ago; tier 3, eight; tier
+  4, twelve; tier 5 is the rest (`--lags 2,5,8,12`). The field has a long
+  tail of small and old models, so cuts by count or by variance (natural
+  breaks were tried first) put dozens of models beside the handful that
+  lead. The best of N months ago is a bar that does not move with how
+  many weak models a source lists, and it rises by itself as models are
+  released: this year's frontier model drifts down a tier as it is
+  passed. On 2026-12-08 tier 1 held six models.
+- Only a unit on eight benchmarks or more sets a bar, and a unit on
+  fewer is never above tier 2 (`minEvidence`).
+- Cost moves a unit between the lower tiers: a tenfold cost difference
+  from the median is worth half a tier (`--per-tenfold`), so a cheap unit
+  high in tier 3 becomes tier 2. It never moves a unit into or out of
+  tier 1: the frontier is a fact about ability, not about price.
+  `abilityTier` is the tier before cost, `tier` after.
 - A unit needs four benchmarks to be listed and two priced ones to have
-  a cost. `benchmarks` says how many it rests on; under eight is thin,
-  and thin units of one model can come out of order across efforts.
-- Only models released in the last nine months are fitted (`--since`). A
-  model no source dates is left out.
+  a cost. `benchmarks` says how many it rests on; thin units of one
+  model can come out of order across efforts.
+- Models released in the eighteen months before the build are fitted
+  (`--since`): the oldest bar needs the models under it. A model no
+  source dates is left out.
 
 Not built yet: resolving a tier to an agent, model and effort at `spawn`
 (against the agent cache, by `modelKey`); the weekly rebuild in CI;
