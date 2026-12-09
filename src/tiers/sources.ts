@@ -27,6 +27,11 @@ export const SOURCES = {
     url: "https://www.vals.ai/benchmarks",
     license: "CC BY 4.0",
   },
+  benchlm: {
+    name: "BenchLM",
+    url: "https://benchlm.ai/data",
+    license: "CC BY-NC 4.0",
+  },
 } satisfies Record<string, SourceInfo>;
 
 /** What a result set also says about its models. */
@@ -54,6 +59,11 @@ export async function fetchSources(cache: string): Promise<void> {
   const zip = path.join(cache, "epoch.zip");
   writeFileSync(zip, await download(SOURCES.epoch.url));
   execFileSync("unzip", ["-oq", zip, "-d", epoch]);
+
+  const benchlm = path.join(cache, "benchlm");
+  mkdirSync(benchlm, { recursive: true });
+  for (const file of ["models.json", "benchmarks.json"])
+    writeFileSync(path.join(benchlm, file), await download(`${SOURCES.benchlm.url}/${file}`));
 
   const vals = path.join(cache, "vals");
   mkdirSync(vals, { recursive: true });
@@ -257,13 +267,69 @@ export function parseVals(slug: string, html: string): Loaded {
   return loaded;
 }
 
+/**
+ * BenchLM's `models.json`, with its `benchmarks.json` for the direction of
+ * each benchmark. It collects results other people published, one per
+ * model with no effort stated, as `benchmarks.<category>.<key>: number`.
+ * Used: a benchmark where higher is better and every value is 0..100, read
+ * as a percentage. Left out: what it restates from Vals (`vals*`, read
+ * from Vals itself here) and counts that are not results (`*AvgTurns`).
+ * BenchLM's own category and overall scores are not read: they average
+ * whichever benchmarks a model happens to have.
+ */
+export function parseBenchlm(models: string, benchmarks: string): Loaded {
+  const loaded: Loaded = { observations: [], released: new Map(), names: new Map() };
+  type Item = Record<string, unknown>;
+  const items = (text: string): Item[] => {
+    const parsed = JSON.parse(text) as { items?: unknown };
+    return Array.isArray(parsed.items) ? (parsed.items as Item[]) : [];
+  };
+  const reversed = new Set(
+    items(benchmarks)
+      .filter((b) => b["lowerIsBetter"] === true)
+      .map((b) => String(b["benchmarkKey"])),
+  );
+  const results: Array<Observation & { key: string }> = [];
+  const range = new Map<string, [number, number]>();
+  for (const item of items(models)) {
+    const slug = item["slug"];
+    const groups = item["benchmarks"];
+    if (typeof slug !== "string" || !groups || typeof groups !== "object") continue;
+    const model = modelKey(slug);
+    if (typeof item["releaseDate"] === "string") loaded.released.set(model, item["releaseDate"]);
+    loaded.names.set(model, typeof item["model"] === "string" ? item["model"] : slug);
+    for (const group of Object.values(groups)) {
+      if (!group || typeof group !== "object") continue;
+      for (const [key, value] of Object.entries(group)) {
+        if (typeof value !== "number" || reversed.has(key) || /^vals|AvgTurns$/.test(key)) continue;
+        const [low, high] = range.get(key) ?? [value, value];
+        range.set(key, [Math.min(low, value), Math.max(high, value)]);
+        results.push({
+          model,
+          effort: "unknown",
+          bench: `benchlm:${key}`,
+          score: value / 100,
+          key,
+        });
+      }
+    }
+  }
+  loaded.observations = results
+    .filter(({ key }) => {
+      const [low, high] = range.get(key) ?? [0, 0];
+      return low >= 0 && high <= 100;
+    })
+    .map(({ key: _key, ...observation }) => observation);
+  return loaded;
+}
+
 /** Vals pages that restate other pages (its indexes) or rate something other than a model. */
 const VALS_SKIP = /(_index$|^inference_provider$|^web_search$)/;
 
 /** Everything the cache holds, parsed. Epoch's dates also date the models Vals lists. */
 export function loadSources(cache: string): Loaded & { files: Record<string, number> } {
   const all: Loaded = { observations: [], released: new Map(), names: new Map() };
-  const files: Record<string, number> = { epoch: 0, vals: 0 };
+  const files: Record<string, number> = { epoch: 0, vals: 0, benchlm: 0 };
   const merge = (part: Loaded, source: string): void => {
     if (!part.observations.length) return;
     files[source] = (files[source] ?? 0) + 1;
@@ -289,5 +355,14 @@ export function loadSources(cache: string): Loaded & { files: Record<string, num
     if (!file.endsWith(".html") || VALS_SKIP.test(slug)) continue;
     merge(parseVals(slug, readFileSync(path.join(vals, file), "utf8")), "vals");
   }
+  const benchlm = path.join(cache, "benchlm");
+  if (existsSync(path.join(benchlm, "models.json")))
+    merge(
+      parseBenchlm(
+        readFileSync(path.join(benchlm, "models.json"), "utf8"),
+        readFileSync(path.join(benchlm, "benchmarks.json"), "utf8"),
+      ),
+      "benchlm",
+    );
   return { ...all, files };
 }

@@ -1882,7 +1882,11 @@ is generated, committed, and rebuilt by `script/tiers`.
 - Sources (`src/tiers/sources.ts`): Epoch AI's Benchmarking Hub (a ZIP of
   one CSV per benchmark, keyed `<model>_<effort>`) and Vals AI (no export:
   each benchmark page carries its table as an Astro island's props, with
-  cost and latency per test). Both are CC BY 4.0. Only results that are a
+  cost and latency per test), both CC BY 4.0, and BenchLM (JSON of
+  results other people published, one per model with no effort stated;
+  what it restates from Vals is read from Vals instead). BenchLM is CC
+  BY-NC 4.0, so `data/tiers.json` is not for commercial use while it is
+  a source; taking it out is one entry in `SOURCES`. Only results that are a
   share or a percentage are used. A page or file that changes shape
   yields nothing, and the build fails under fifty entries rather than
   write a thin table.
@@ -1901,7 +1905,10 @@ is generated, committed, and rebuilt by `script/tiers`.
   1, as an offset from each benchmark's mean. It is reported against the
   median unit (`cost: 0.1` is a tenth). Latency likewise; it follows cost
   only loosely (0.46), so it is its own field.
-- Tiers: natural breaks on ability into five (`abilityTier`). Then cost
+- Tiers: natural breaks on ability into five (`abilityTier`). The weakest
+  fifth of the units do not shape the cuts (`--floor`): the sources list a
+  long tail of small models, and left in, the breaks spend tiers on
+  telling those apart and put a third of the field in tier 1. Then cost
   moves a unit: a tenfold cost difference from the median is worth half a
   tier (`--per-tenfold`), so a cheap unit high in tier 3 becomes tier 2
   and a dear one low in tier 1 becomes tier 2. `tier` is the result.

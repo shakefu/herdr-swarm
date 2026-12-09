@@ -3,7 +3,7 @@
  * `data/tiers.json`, the table a tier is resolved against.
  *
  *   node src/tiers/build.ts [--offline] [--cache DIR] [--out FILE] [--since YYYY-MM-DD]
- *                           [--tiers N] [--per-tenfold X]
+ *                           [--tiers N] [--per-tenfold X] [--floor SHARE]
  */
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -59,6 +59,8 @@ export interface TiersFile {
     explained: number;
     /** Tiers a tenfold cost difference is worth. */
     perTenfold: number;
+    /** The share of the weakest units that did not shape the cuts. */
+    floor: number;
   };
   entries: TierEntry[];
 }
@@ -73,6 +75,12 @@ export interface BuildOptions {
   since: string;
   tiers: number;
   perTenfold: number;
+  /**
+   * The share of units, from the weakest up, that do not shape the cuts.
+   * The sources list a long tail of small models; left in, the breaks
+   * spend tiers telling those apart and put half the field in tier 1.
+   */
+  floor: number;
 }
 
 function table(observations: Observation[], pick: (o: Observation) => number | undefined): Table {
@@ -115,8 +123,11 @@ export function buildEntries(
     { ...offsets, minBenches: 3 },
   );
   const units = [...ability.score.keys()];
+  const abilities = units.map((u) => ability.score.get(u) ?? 0);
+  const floor =
+    [...abilities].sort((a, b) => a - b)[Math.floor(opts.floor * abilities.length)] ?? -Infinity;
   const { bounds, explained } = naturalBreaks(
-    units.map((u) => ability.score.get(u) ?? 0),
+    abilities.map((a) => Math.max(a, floor)),
     opts.tiers,
   );
   const width =
@@ -167,6 +178,7 @@ async function main(): Promise<void> {
       since: { type: "string" },
       tiers: { type: "string", default: "5" },
       "per-tenfold": { type: "string", default: "0.5" },
+      floor: { type: "string", default: "0.2" },
     },
   });
   const now = new Date();
@@ -178,7 +190,12 @@ async function main(): Promise<void> {
       .slice(0, 10);
   if (!values.offline) await fetchSources(values.cache);
   const loaded = loadSources(values.cache);
-  const opts = { since, tiers: Number(values.tiers), perTenfold: Number(values["per-tenfold"]) };
+  const opts = {
+    since,
+    tiers: Number(values.tiers),
+    perTenfold: Number(values["per-tenfold"]),
+    floor: Number(values.floor),
+  };
   const built = buildEntries(loaded.observations, loaded.released, loaded.names, opts);
   if (built.entries.length < 50)
     throw new Error(

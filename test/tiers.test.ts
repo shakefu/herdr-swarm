@@ -11,7 +11,7 @@ import {
   type Observation,
   type Table,
 } from "../src/tiers/fit.ts";
-import { parseCsv, parseEpoch, parseVals } from "../src/tiers/sources.ts";
+import { parseBenchlm, parseCsv, parseEpoch, parseVals } from "../src/tiers/sources.ts";
 
 describe("model names", () => {
   it("gives one key for the spellings the sources use", () => {
@@ -104,6 +104,29 @@ describe("tiers", () => {
     expect([9, 8.8, 8.7, 5, 4.9, 0].map((v) => tierOf(v, bounds))).toEqual([1, 1, 2, 2, 3, 3]);
   });
 
+  it("keeps a weak tail from taking the cuts", () => {
+    const observations: Observation[] = [];
+    const released = new Map<string, string>();
+    const strengths = [0.9, 0.89, 0.88, 0.6, 0.59, 0.58, 0.3, 0.29, 0.02, 0.011];
+    strengths.forEach((strength, i) => {
+      released.set(`m${i}`, "2026-06-01");
+      for (let b = 0; b < 4; b++)
+        observations.push({ model: `m${i}`, effort: "high", bench: `b${b}`, score: strength });
+    });
+    const tiers = (floor: number) =>
+      buildEntries(observations, released, new Map(), {
+        since: "2026",
+        tiers: 3,
+        perTenfold: 0,
+        floor,
+      })
+        .entries.sort((a, b) => b.ability - a.ability)
+        .map((e) => e.tier);
+    // Unfloored, the two at the bottom take a tier to themselves.
+    expect(tiers(0)).toEqual([1, 1, 1, 2, 2, 2, 2, 2, 3, 3]);
+    expect(tiers(0.25)).toEqual([1, 1, 1, 2, 2, 2, 3, 3, 3, 3]);
+  });
+
   it("counts a tenth of the cost as half a tier", () => {
     expect(costShift(-1, 0.8, 0.5)).toBeCloseTo(0.4);
     expect(costShift(1, 0.8, 0.5)).toBeCloseTo(-0.4);
@@ -133,6 +156,7 @@ describe("tiers", () => {
       since: "2026-01-01",
       tiers: 3,
       perTenfold: 0.5,
+      floor: 0,
     });
     const of = (model: string) => entries.find((e) => e.model === model);
     expect(entries).toHaveLength(30);
@@ -175,6 +199,42 @@ describe("sources", () => {
       [],
     );
     expect(parseEpoch("none", "Model version,Minutes\na_high,5").observations).toEqual([]);
+  });
+
+  it("reads BenchLM's per-model results, less what is reversed, restated or not a share", () => {
+    const models = JSON.stringify({
+      items: [
+        {
+          slug: "claude-opus-5-5",
+          model: "Claude Opus 5.5",
+          releaseDate: "2026-09-22",
+          benchmarks: {
+            coding: { swePro: 89.9, valsSweBench: 97 },
+            agentic: { gdpvalAa: 1846, toolAvgTurns: 26.9, hallucination: 4, osWorld: 50 },
+          },
+        },
+        {
+          slug: "gpt-6.2-sol",
+          model: "GPT-6.2 Sol",
+          benchmarks: { coding: { swePro: 80, gdpvalAa: 90 } },
+        },
+        { slug: "no-results" },
+      ],
+    });
+    const benchmarks = JSON.stringify({
+      items: [
+        { benchmarkKey: "hallucination", lowerIsBetter: true },
+        { benchmarkKey: "swePro", lowerIsBetter: false },
+      ],
+    });
+    const loaded = parseBenchlm(models, benchmarks);
+    expect(loaded.observations).toEqual([
+      { model: "claude-opus-5-5", effort: "unknown", bench: "benchlm:swePro", score: 0.899 },
+      { model: "claude-opus-5-5", effort: "unknown", bench: "benchlm:osWorld", score: 0.5 },
+      { model: "gpt-6-2-sol", effort: "unknown", bench: "benchlm:swePro", score: 0.8 },
+    ]);
+    expect(loaded.released.get("claude-opus-5-5")).toBe("2026-09-22");
+    expect(loaded.names.get("gpt-6-2-sol")).toBe("GPT-6.2 Sol");
   });
 
   it("reads the results out of a Vals page's island props", () => {
