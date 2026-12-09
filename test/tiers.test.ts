@@ -11,7 +11,7 @@ import {
   type Observation,
   type Table,
 } from "../src/tiers/fit.ts";
-import { select, standings } from "../src/tiers/select.ts";
+import { LEVELS, parseLevel, select, standings } from "../src/tiers/select.ts";
 import { parseBenchlm, parseCsv, parseEpoch, parseVals } from "../src/tiers/sources.ts";
 
 describe("model names", () => {
@@ -158,7 +158,7 @@ describe("buildEntries", () => {
         names: new Map([["m3", "Model Three"]]),
         labs: new Map([["m3", "acme"]]),
       },
-      { since: "2026-01-01", bootstrap: 30, seed: 1 },
+      { since: "2026-01-01", bootstrap: 30, seed: 1, floorShare: 0.2 },
     );
     const of = (model: string) => entries.find((e) => e.model === model);
     expect(entries).toHaveLength(13);
@@ -205,7 +205,14 @@ describe("select", () => {
   const file: TiersFile = {
     generated: "2026-12-08",
     sources: [],
-    method: { since: "2025-06-01", bootstrap: 100, step: 0.2, maxError: 0.2 },
+    method: {
+      since: "2025-06-01",
+      bootstrap: 100,
+      floor: 1,
+      floorShare: 0.2,
+      step: 0.2,
+      maxError: 0.2,
+    },
     entries: [
       entry("lucky", "tiny", 3, 0.01, { error: 0.9, benchmarks: 4 }),
       entry("alpha-2", "alpha", 1.6, 8),
@@ -237,7 +244,7 @@ describe("select", () => {
     const picked = new Set<string>();
     const random = seeded(9);
     for (let i = 0; i < 200; i++)
-      for (const e of select(file, { level: 0, random }))
+      for (const e of select(file, { level: 0, random }).picks)
         if (e.model === "alpha-2") picked.add(e.effort);
     expect([...picked]).toEqual(["unknown"]);
   });
@@ -258,31 +265,67 @@ describe("select", () => {
     expect(efforts.find((s) => s.model === "beta-2")).toMatchObject({ effort: "low", cost: 0.5 });
   });
 
-  it("reaches a cheap weak model once the level is low enough", () => {
-    expect(shares({ level: 6 })["delta-1"]).toBeGreaterThan(0.5);
+  it("takes a level by number or by name, and nothing else", () => {
+    expect(LEVELS.map((name) => parseLevel(name))).toEqual([0, 1, 2, 3, 4]);
+    expect([0, "3", "Cheap", 4].map(parseLevel)).toEqual([0, 3, 3, 4]);
+    expect([5, -1, 1.5, "best", ""].map(parseLevel)).toEqual([null, null, null, null, null]);
+    expect(() => select(file, { level: 7 })).toThrow(/frontier, strong, standard, cheap, weak/);
+    expect(shares({ level: "standard" })).toEqual(shares({ level: 2 }));
+  });
+
+  it("stops at the floor: the last level does not reach a model under it", () => {
+    // The floor is 1.0 and delta-1 is at 0.6, the cheapest thing in the table.
+    expect(shares({ level: "cheap" })["delta-1"]).toBeUndefined();
+    expect(Object.keys(shares({ level: "cheap" })).sort()).toEqual([
+      "alpha-2",
+      "alpha-mini",
+      "beta-2",
+      "gamma-2",
+    ]);
+  });
+
+  it("goes under the floor only when asked for weak", () => {
+    expect(shares({ level: "weak" })).toEqual({ "delta-1": 1 });
+  });
+
+  it("spaces the levels by one step when the table has no floor", () => {
+    const floorless = { ...file, method: { ...file.method, floor: null } };
+    // Bars 1.4, 1.2, 1.0 either way here: three steps of 0.2 under 1.6.
+    const share = Object.fromEntries(
+      standings(floorless, { level: 3, random: seeded(5) }, 600).map((s) => [s.model, s.share]),
+    );
+    expect(share["delta-1"]).toBeUndefined();
+    expect(share["alpha-mini"]).toBeGreaterThan(0.3);
   });
 
   it("gives several picks different labs while labs last", () => {
     const random = seeded(4);
     for (let i = 0; i < 50; i++) {
-      const picks = select(file, { level: 2, count: 3, random });
+      const { picks } = select(file, { level: 2, count: 3, random });
       expect(new Set(picks.map((e) => e.lab)).size).toBe(3);
     }
     const four = select(file, { level: 2, count: 4, random });
-    expect(four).toHaveLength(4);
-    expect(new Set(four.map((e) => e.model)).size).toBe(4);
-    expect(select(file, { level: 2, count: 9, random })).toHaveLength(4);
+    expect(four.picks).toHaveLength(4);
+    expect(new Set(four.picks.map((e) => e.model)).size).toBe(4);
+    expect(four).toMatchObject({ short: 0, labRepeated: true, avoidIgnored: false });
+    expect(select(file, { level: 2, count: 9, random })).toMatchObject({ short: 5 });
+    expect(select(file, { level: 2, count: 3, random })).toMatchObject({
+      short: 0,
+      labRepeated: false,
+    });
   });
 
   it("passes over the lab of a model to avoid, unless no other lab is left", () => {
     const random = seeded(6);
     for (let i = 0; i < 100; i++) {
-      const [pick] = select(file, { level: 2, avoid: ["Alpha 2"], random });
-      expect(pick?.lab).not.toBe("alpha");
+      const chosen = select(file, { level: 2, avoid: ["Alpha 2"], random });
+      expect(chosen.picks[0]?.lab).not.toBe("alpha");
+      expect(chosen.avoidIgnored).toBe(false);
     }
     const onlyAlpha = (e: TierEntry) => e.lab === "alpha";
-    const [pick] = select(file, { level: 2, avoid: ["alpha-2"], available: onlyAlpha, random });
-    expect(pick?.model).toBe("alpha-mini");
+    const only = select(file, { level: 2, avoid: ["alpha-2"], available: onlyAlpha, random });
+    expect(only.picks[0]?.model).toBe("alpha-mini");
+    expect(only.avoidIgnored).toBe(true);
   });
 
   it("counts levels down from the best of what is available", () => {
@@ -294,7 +337,12 @@ describe("select", () => {
       ]),
     );
     expect(share["gamma-2"]).toBe(1);
-    expect(select(file, { level: 0, available: () => false })).toEqual([]);
+    expect(select(file, { level: 0, count: 2, available: () => false })).toEqual({
+      picks: [],
+      short: 2,
+      avoidIgnored: false,
+      labRepeated: false,
+    });
   });
 });
 

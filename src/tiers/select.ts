@@ -4,19 +4,37 @@
  * cannot tell neighbours apart. So a caller states a level, and a pick is
  * a draw that takes each model's error into account.
  *
- * Level 0 is the frontier: the best model, whatever it costs. Level n is
- * "at least as good as n steps under the best", and there the cheaper
- * models that clear the bar are the likelier picks. A model can clear a bar
- * on one draw and miss it on the next, in proportion to how sure its
- * ability is, which is what makes the edge of a level soft and what gives
- * two picks at one level different models.
+ * Four levels span the models worth running as a coding agent, from the
+ * best there is to the floor under which the long agentic benchmarks are
+ * mostly failed (`method.floor`). `frontier` is the best model, whatever
+ * it costs. `strong`, `standard` and `cheap` are bars a third, two thirds
+ * and all the way down to the floor: "at least this good", where the
+ * cheaper models that clear the bar are the likelier picks. A model can
+ * clear a bar on one draw and miss it on the next, in proportion to how
+ * sure its ability is, which is what makes the edge of a level soft and
+ * what gives two picks at one level different models.
+ *
+ * `weak` is the other side of the floor, and only ever on request: a model
+ * too weak for the work is sometimes the tool, as when a spec is handed to
+ * one to see what it fails to carry.
  */
 import type { TierEntry, TiersFile } from "./build.ts";
 import { modelKey, normal } from "./fit.ts";
 
+/** The levels by name; a level's number is its place here. */
+export const LEVELS = ["frontier", "strong", "standard", "cheap", "weak"] as const;
+export type LevelName = (typeof LEVELS)[number];
+
+/** A level as a caller may write it: `0`..`4`, `"2"` or `"standard"`. null: not a level. */
+export function parseLevel(level: number | string): number | null {
+  const named = LEVELS.indexOf(String(level).toLowerCase() as LevelName);
+  const n = named >= 0 ? named : typeof level === "number" ? level : Number(level || NaN);
+  return Number.isInteger(n) && n >= 0 && n < LEVELS.length ? n : null;
+}
+
 export interface Request {
-  /** 0: the best there is. n: n steps under it or better, cheaper first. */
-  level: number;
+  /** A number or a name from `LEVELS`. */
+  level: number | LevelName;
   /** How many models, each of a different lab while labs last. Default 1. */
   count?: number;
   /** Model names whose labs are passed over: "not the one that wrote this". */
@@ -24,12 +42,24 @@ export interface Request {
   /** Which entries can be run here (an agent offers the model, its plan has tokens). Default: all. */
   available?: (entry: TierEntry) => boolean;
   /**
-   * How hard cost pulls under level 0: a pick's weight is `cost ** -pull`.
+   * How hard cost pulls under the frontier: a pick's weight is `cost ** -pull`.
    * 0 picks evenly among the models that clear the bar. Default 1.
    */
   costPull?: number;
   /** Numbers in [0, 1); default `Math.random`. */
   random?: () => number;
+}
+
+/** What `select` picked, and where it could not do as asked. */
+export interface Selection {
+  /** The first pick first; fewer than `count` when fewer models are at the level. */
+  picks: TierEntry[];
+  /** How many picks short of `count` it is. */
+  short: number;
+  /** true: every model at the level was of a lab to avoid, so those labs were not passed over. */
+  avoidIgnored: boolean;
+  /** true: the labs ran out before the picks did, so two picks share one. */
+  labRepeated: boolean;
 }
 
 /** The entries a pick is made from: the ones `available` whose ability is sure enough. */
@@ -65,43 +95,55 @@ function pricer(file: TiersFile): (entry: TierEntry) => number {
 }
 
 /**
- * `request.count` entries, the first pick first; fewer when fewer clear the
- * bar.
+ * A pick at `request.level`.
  *
  * Each model gets one draw of how far off its measured ability is, shared
  * by its entries: the efforts of a model are tested on much the same
  * benchmarks, so they are wrong together, and a draw per entry would give
  * a model with many thin entries that many chances at a lucky one.
  *
- * At level 0 a model stands with the entry it can best be held to (its
- * ability less two errors), so no model leads on four results, and the
- * highest draws win. Under level 0 an entry clears the bar or not on the
- * model's draw, each model stands with its cheapest entry that cleared (a
- * frontier model at low effort can be the bargain), and the pick among
- * models is weighted by cost.
+ * At the frontier a model stands with the entry it can best be held to, so
+ * no model leads on four results, and the highest draws win. At the levels
+ * under it an entry clears the bar or not on the model's draw, each model
+ * stands with its cheapest entry that cleared (a frontier model at low
+ * effort can be the bargain), and the pick among models is weighted by
+ * cost. At `weak` it is the entries that fall under the floor that stand.
  */
-export function select(file: TiersFile, request: Request): TierEntry[] {
+export function select(file: TiersFile, request: Request): Selection {
   const random = request.random ?? Math.random;
+  const wanted = request.count ?? 1;
+  const level = parseLevel(request.level);
+  const none = { picks: [], short: wanted, avoidIgnored: false, labRepeated: false };
+  if (level === null) throw new Error(`level: ${LEVELS.join(", ")} or 0..${LEVELS.length - 1}`);
   const costOf = pricer(file);
   const entries = field(file, request);
-  if (!entries.length) return [];
+  if (!entries.length) return none;
   const models = new Map<string, TierEntry[]>();
   for (const entry of entries) models.set(entry.model, [...(models.get(entry.model) ?? []), entry]);
-  // Level 0 is the best solid entry there is, and the levels count down from it.
+  // The frontier is the best solid entry there is, and the bars count down from it.
   const leader = Math.max(...[...models.values()].map((own) => solid(own).ability));
-  const bar = leader - request.level * file.method.step;
+  const last = LEVELS.indexOf("cheap");
+  // With no floor in the table, a level is one step, as far as the benchmarks can tell apart.
+  const floor = file.method.floor ?? leader - last * file.method.step;
+  const bar = level > last ? floor : leader - (level * (leader - floor)) / last;
   const byModel = new Map<string, { entry: TierEntry; draw: number }>();
   for (const [model, own] of models) {
     const off = normal(0, 1, random);
     const drawOf = (e: TierEntry): number => e.ability + (e.error ?? 0) * off;
-    if (request.level <= 0) {
+    if (level === 0) {
       const held = solid(own);
       byModel.set(model, { entry: held, draw: drawOf(held) });
       continue;
     }
-    const cleared = own.filter((e) => drawOf(e) >= bar);
-    if (!cleared.length) continue;
-    const cheapest = cleared.reduce((a, b) => (costOf(b) < costOf(a) ? b : a));
+    // Under the floor a model is weak only if all of it is: its best entry decides.
+    const standing =
+      level > last
+        ? own.every((e) => drawOf(e) < bar)
+          ? own
+          : []
+        : own.filter((e) => drawOf(e) >= bar);
+    if (!standing.length) continue;
+    const cheapest = standing.reduce((a, b) => (costOf(b) < costOf(a) ? b : a));
     byModel.set(model, { entry: cheapest, draw: drawOf(cheapest) });
   }
   const avoided = new Set((request.avoid ?? []).map(modelKey));
@@ -111,15 +153,18 @@ export function select(file: TiersFile, request: Request): TierEntry[] {
   let pool = [...byModel.values()].filter((c) => !avoided.has(c.entry.model));
   // Passing over a lab is a preference: with no other lab left, its other models will do.
   const others = pool.filter((c) => !c.entry.lab || !avoidedLabs.has(c.entry.lab));
+  const avoidIgnored = pool.length > 0 && others.length === 0;
   if (others.length) pool = others;
   const picks: TierEntry[] = [];
+  let labRepeated = false;
   const pull = request.costPull ?? 1;
-  while (picks.length < (request.count ?? 1) && pool.length) {
+  while (picks.length < wanted && pool.length) {
     const taken = new Set(picks.flatMap((p) => (p.lab ? [p.lab] : [])));
     const fresh = pool.filter((c) => !c.entry.lab || !taken.has(c.entry.lab));
+    if (!fresh.length) labRepeated = true;
     const from = fresh.length ? fresh : pool;
     let chosen = from[0];
-    if (request.level > 0) {
+    if (level > 0) {
       const weights = from.map((c) => costOf(c.entry) ** -pull);
       let at = random() * weights.reduce((a, b) => a + b, 0);
       chosen = from.find((_, i) => (at -= weights[i] ?? 0) < 0) ?? from.at(-1);
@@ -128,7 +173,7 @@ export function select(file: TiersFile, request: Request): TierEntry[] {
     picks.push(chosen.entry);
     pool = pool.filter((c) => c !== chosen);
   }
-  return picks;
+  return { picks, short: wanted - picks.length, avoidIgnored, labRepeated };
 }
 
 /** What a level holds, for a caller that wants to see before it picks. */
@@ -152,7 +197,7 @@ export interface Standing {
 export function standings(file: TiersFile, request: Request, trials = 2000): Standing[] {
   const seen = new Map<string, { count: number; efforts: Map<string, number>; entry: TierEntry }>();
   for (let trial = 0; trial < trials; trial++) {
-    const first = select(file, { ...request, count: 1 })[0];
+    const first = select(file, { ...request, count: 1 }).picks[0];
     if (!first) continue;
     const row = seen.get(first.model) ?? {
       count: 0,

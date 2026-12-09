@@ -3,7 +3,7 @@
  * `data/tiers.json`, the table `select.ts` picks a model from.
  *
  *   node src/tiers/build.ts [--offline] [--cache DIR] [--out FILE] [--since YYYY-MM-DD]
- *                           [--bootstrap N]
+ *                           [--bootstrap N] [--floor-share X]
  */
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -52,9 +52,14 @@ export interface TiersFile {
     /** The fits the errors come from. */
     bootstrap: number;
     /**
-     * The ability one level spans: twice the median error, about the
-     * smallest difference these benchmarks can tell apart.
+     * The ability under which a model is not worth running as a coding
+     * agent: where the pass rate on the current long agentic benchmarks
+     * falls to `floorShare` of the best model's. The last level's bar. null
+     * when too few of those benchmarks were read to say.
      */
+    floor: number | null;
+    floorShare: number;
+    /** Twice the median error, about the smallest difference these benchmarks can tell apart. */
     step: number;
     /** A unit with a larger error is not picked: its ability is a guess. */
     maxError: number;
@@ -67,7 +72,57 @@ export interface TiersFile {
 const CODING =
   /^(epoch:(terminalbench|deepswe|cursorbench|frontierswe|swe_bench_verified|mirrorcode|gso)|vals:(terminal-bench|swebench|programbench|code-migration|vibe-code|srebench|skillsbench)|benchlm:(swe|terminalBench|deepSwe|cursorBench|frontierSwe|frontierCode|programBench))/;
 
+/**
+ * The benchmarks the floor is read from: long tasks in a terminal or a
+ * repository that the best models do not yet saturate. A benchmark the
+ * field has solved (SWE-bench Verified) falls off too slowly to show where
+ * a model stops being useful.
+ */
+const LONG_AGENTIC =
+  /^(vals:terminal-bench-4|benchlm:terminalBench4|epoch:frontierswe|epoch:deepswe|vals:srebench)/;
+
 const round = (x: number, places = 3): number => Number(x.toFixed(places));
+
+/**
+ * The ability at which the mean pass rate over the `LONG_AGENTIC`
+ * benchmarks is `share` of what it is at `leader`. Each benchmark's rate
+ * follows a line in `logit(score)` against ability, fitted on the units
+ * that took it; a benchmark under twelve units is not used.
+ */
+export function floorAbility(
+  observations: Observation[],
+  ability: Map<string, number>,
+  leader: number,
+  share: number,
+): number | null {
+  const points = new Map<string, Array<[number, number]>>();
+  for (const o of observations) {
+    const at = ability.get(unitKey(o.model, o.effort));
+    if (at === undefined || !LONG_AGENTIC.test(o.bench)) continue;
+    points.set(o.bench, [...(points.get(o.bench) ?? []), [at, logit(o.score)]]);
+  }
+  const lines = [...points.values()]
+    .filter((list) => list.length >= 12)
+    .map((list) => {
+      const mx = list.reduce((a, p) => a + p[0], 0) / list.length;
+      const my = list.reduce((a, p) => a + p[1], 0) / list.length;
+      const spread = list.reduce((a, p) => a + (p[0] - mx) ** 2, 0);
+      const slope = spread ? list.reduce((a, p) => a + (p[0] - mx) * (p[1] - my), 0) / spread : 0;
+      return (x: number): number => 1 / (1 + Math.exp(-(my + slope * (x - mx))));
+    });
+  if (!lines.length) return null;
+  const rate = (x: number): number => lines.reduce((a, line) => a + line(x), 0) / lines.length;
+  const target = share * rate(leader);
+  let high = leader;
+  let low = leader - 8;
+  if (rate(low) > target) return null;
+  for (let i = 0; i < 50; i++) {
+    const mid = (high + low) / 2;
+    if (rate(mid) > target) high = mid;
+    else low = mid;
+  }
+  return (high + low) / 2;
+}
 
 export interface BuildOptions {
   since: string;
@@ -75,6 +130,8 @@ export interface BuildOptions {
   bootstrap: number;
   /** Seeds the resampling, so the same sources give the same file. */
   seed: number;
+  /** The share of the best model's pass rate that marks the floor. */
+  floorShare: number;
 }
 
 function table(
@@ -135,7 +192,7 @@ function errors(observations: Observation[], opts: BuildOptions): Map<string, nu
 export function buildEntries(
   loaded: Pick<Loaded, "observations" | "released" | "names" | "labs">,
   opts: BuildOptions,
-): { entries: TierEntry[]; step: number; maxError: number } {
+): { entries: TierEntry[]; step: number; maxError: number; floor: number | null } {
   const { released, names, labs } = loaded;
   // A model no source dates cannot be told from an old one, so it is left out.
   const recent = loaded.observations.filter((o) => (released.get(o.model) ?? "") >= opts.since);
@@ -201,7 +258,19 @@ export function buildEntries(
   });
   entries.sort((a, b) => b.ability - a.ability || a.model.localeCompare(b.model));
   const typical = median(entries.flatMap((e) => (e.error === null ? [] : [e.error])));
-  return { entries, step: round(2 * typical), maxError: round(2 * typical) };
+  const maxError = round(2 * typical);
+  // The best ability a model can be held to: the same reading `select` takes.
+  const leader = entries
+    .filter((e) => e.error !== null && e.error <= maxError)
+    .reduce(
+      (best, e) =>
+        e.ability - 2 * (e.error ?? 0) > best.held
+          ? { held: e.ability - 2 * (e.error ?? 0), at: e.ability }
+          : best,
+      { held: -Infinity, at: 0 },
+    ).at;
+  const floor = floorAbility(recent, ability.score, leader, opts.floorShare);
+  return { entries, step: maxError, maxError, floor: floor === null ? null : round(floor) };
 }
 
 async function main(): Promise<void> {
@@ -212,6 +281,7 @@ async function main(): Promise<void> {
       out: { type: "string", default: "data/tiers.json" },
       since: { type: "string" },
       bootstrap: { type: "string", default: "100" },
+      "floor-share": { type: "string", default: "0.2" },
     },
   });
   const now = new Date();
@@ -223,7 +293,12 @@ async function main(): Promise<void> {
       .slice(0, 10);
   if (!values.offline) await fetchSources(values.cache);
   const loaded = loadSources(values.cache);
-  const opts = { since, bootstrap: Number(values.bootstrap), seed: 1 };
+  const opts = {
+    since,
+    bootstrap: Number(values.bootstrap),
+    seed: 1,
+    floorShare: Number(values["floor-share"]),
+  };
   const built = buildEntries(loaded, opts);
   if (built.entries.length < 50)
     throw new Error(
@@ -235,7 +310,14 @@ async function main(): Promise<void> {
       ...info,
       files: loaded.files[id] ?? 0,
     })),
-    method: { since, bootstrap: opts.bootstrap, step: built.step, maxError: built.maxError },
+    method: {
+      since,
+      bootstrap: opts.bootstrap,
+      floor: built.floor,
+      floorShare: opts.floorShare,
+      step: built.step,
+      maxError: built.maxError,
+    },
     entries: built.entries,
   };
   mkdirSync(path.dirname(values.out), { recursive: true });
@@ -243,7 +325,7 @@ async function main(): Promise<void> {
   const steady = built.entries.filter((e) => e.error !== null && e.error <= built.maxError);
   console.log(
     `${values.out}: ${built.entries.length} entries since ${since} (${steady.length} within the error limit), ` +
-      `step ${built.step}, files ${JSON.stringify(loaded.files)}`,
+      `floor ${built.floor}, step ${built.step}, files ${JSON.stringify(loaded.files)}`,
   );
 }
 

@@ -1870,8 +1870,9 @@ opus`), and nothing can change it from outside afterwards; A2A exposes
 
 A caller that picks `--model` has to know which models each agent offers
 and how good each is this month. A level says what the work needs instead:
-level 0 is the best model there is, level 1 one step under it or better,
-and so on, and any agent that offers a model at the level will do. That
+`frontier` is the best model there is, `strong`, `standard` and `cheap`
+are bars under it down to the weakest model still worth running as a
+coding agent, and any agent that offers a model at the level will do. That
 also lets the same request land on whichever subscription still has
 tokens. `data/tiers.json` is the table a level is resolved against; it is
 generated, committed, and rebuilt by `script/tiers`. `src/tiers/select.ts`
@@ -1917,6 +1918,17 @@ picks from it.
   1, as an offset from each benchmark's mean. It is reported against the
   median unit (`cost: 0.1` is a tenth). Latency likewise; it follows cost
   only loosely (0.46), so it is its own field.
+- The floor (`method.floor`, `floorAbility`): the ability under which a
+  model is not worth running as a coding agent. It is read from the long
+  agentic benchmarks the best models do not yet saturate (Terminal-Bench
+  4, FrontierSWE, DeepSWE, SRE-bench): each one's pass rate follows a
+  line in logit against ability, and the floor is where their mean rate
+  is a fifth of the best model's (`--floor-share`). The solved benchmarks
+  cannot show it: on SWE-bench Verified a model two errors under the
+  floor still passes most tasks. The share is a judgement, not a finding;
+  on 2026-12-08 a fifth put the floor at 0.37, with `gpt-5-3-codex` and
+  `gemini-3-5-flash` just over it and `claude-sonnet-4-6` and `gpt-5-2`
+  just under.
 - Models released in the eighteen months before the build are fitted
   (`--since`). A model no source dates is left out.
 
@@ -1935,22 +1947,30 @@ at the pick.
 
 ### A pick (`select`)
 
-- `level`: 0 is the frontier. Level n is a bar n steps under the best
-  model; a step is twice the median error (`method.step`), about the
-  smallest difference the benchmarks can tell apart. The bar is one-sided:
-  a model clears it by being at least that good, so a model at the front
-  that is also cheap is a candidate at every level.
+- `level`: a name or its number. `frontier` (0) is the best model.
+  `strong` (1), `standard` (2) and `cheap` (3) are bars a third, two
+  thirds and all the way from the best model down to the floor. A bar is
+  one-sided: a model clears it by being at least that good, so a model at
+  the front that is also cheap is a candidate at every level. Four levels
+  and no more: agents asked to pick a level from a draft of this
+  interface guessed at the bottom when the count was open. Without a
+  floor in the table the bars are one `method.step` apart (twice the
+  median error).
+- `weak` (4) is the other side of the floor: models under it, and only
+  when asked for. A model too weak for the work is sometimes the tool:
+  a spec handed to one shows what the spec fails to carry. A model named
+  outright is never subject to the floor.
 - One draw per model of how far off its measured ability is, shared by
   its entries (the efforts of a model are tested on much the same
   benchmarks and are wrong together). A model just under a bar clears it
   on some draws, in proportion to its error; that is the soft edge, and
   it is also why two picks at one level differ.
-- At level 0 cost does not count. A model stands with the entry it can
+- At `frontier` cost does not count. A model stands with the entry it can
   best be held to (ability less two errors, so no model leads on four
   results) and the highest draw wins. On 2026-12-08 that picked
   `gpt-6-2-astra` 40% of the time, `claude-fable-5-2` 32%,
   `gemini-4-neon` 17%, and `gpt-6-2-sol` and `gemini-4-carbon` 4% each.
-- Under level 0 each model stands with its cheapest entry that cleared
+- At the levels under it each model stands with its cheapest entry that cleared
   the bar, and the pick among models is weighted by `cost ** -costPull`
   (1 by default; 0 picks evenly). An entry no benchmark priced takes its
   model's dearest known price.
@@ -1958,8 +1978,12 @@ at the pick.
   review by a second model is worth less from the first one's sibling.
   `avoid`: models whose labs are passed over ("not the one that wrote
   this"), unless no other lab is left.
+- The result says where it could not do as asked: `short` (fewer models
+  at the level than `count`), `labRepeated` (the labs ran out first) and
+  `avoidIgnored` (only labs to avoid were left). A caller that needs a
+  different lab checks, since passing over one is a preference.
 - `available`: which entries can be run here. The level counts down from
-  the best of those, so level 0 on a machine with two agents is the
+  the best of those, so `frontier` on a machine with two agents is the
   better of the two.
 - An entry whose error is over `method.maxError` (twice the median), or
   that has none, is never picked.

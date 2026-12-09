@@ -23,6 +23,8 @@
  "method": {
   "since": "2025-06-09",
   "bootstrap": 100,
+  "floor": 0.37,
+  "floorShare": 0.2,
   "step": 0.326,
   "maxError": 0.326
  },
