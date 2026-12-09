@@ -98,9 +98,10 @@
   end to end: a git checkout with the GSD marker, a stand-in
   `gsd-tools.cjs` in the sandbox home, `inputBoxArgv` as the member.
 - `stdin`, `state`, `osc`, `registry`, `ctl`, `handlers`, `util`: unit suites.
-- `tiers.test.ts`: `src/tiers`: model keys, the factor fit on tables with
-  holes, the tier bars and the cost shift, and the Epoch and Vals parsers on
-  inline samples. No network.
+- `tiers.test.ts`: `src/tiers`: model and lab keys, the factor fit on
+  tables with holes, errors wider on fewer results, picks by level on a
+  hand-made table with a seeded stream, and the three parsers on inline
+  samples. No network.
 - `paths.test.ts`: `ensureNodeOnPath` against shell scripts named `node`
   in temp dirs: one that starts, one that aborts.
 - `mcp-env.test.ts`: every `HERDR_SWARM_*` variable the source reads is

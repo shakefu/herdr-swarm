@@ -1,8 +1,7 @@
 /**
  * The arithmetic behind `data/tiers.json`: one ability score and one
  * relative cost per (model, effort) from benchmark results that each cover
- * a different subset of models, then tiers cut from the ability and shifted
- * by the cost. Pure functions: `sources.ts` feeds them, `build.ts` writes
+ * a different subset of models. Pure functions: `sources.ts` feeds them, `build.ts` writes
  * what they return.
  */
 
@@ -197,17 +196,41 @@ export function fitFactor(table: Table, opts: FitOptions): Fit {
   return { score, loading, residual };
 }
 
-/** 1 for a value at or above the first bound, one more for each bound it is under. */
-export function tierOf(value: number, bounds: number[]): number {
-  return 1 + bounds.filter((bound) => value < bound).length;
+/** A repeatable stream of numbers in [0, 1): the same seed gives the same build and the same test. */
+export function seeded(seed: number): () => number {
+  let state = seed >>> 0;
+  return () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let t = state;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/** One draw from a normal distribution, from two of `random`'s numbers. */
+export function normal(mean: number, deviation: number, random: () => number): number {
+  const u = Math.max(random(), 1e-12);
+  return mean + deviation * Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * random());
 }
 
 /**
- * The ability a cost buys or loses. `logCost` is log10 of the cost against
- * the median, `width` the ability one tier spans, `perTenfold` the tiers a
- * tenfold difference is worth: at 0.5, a unit at a tenth of the median cost
- * counts as half a tier better than it tests.
+ * One spelling for a lab across sources: `Google DeepMind`, `google/` and
+ * `Google` are `google`. Two models of one lab are trained alike, which is
+ * what a caller asking for different models wants to avoid.
  */
-export function costShift(logCost: number, width: number, perTenfold: number): number {
-  return -perTenfold * width * logCost;
+export function labKey(name: string): string {
+  const first = name.toLowerCase().match(/[a-z0-9]+/g)?.[0] ?? "";
+  return LAB_ALIASES[first] ?? first;
 }
+
+const LAB_ALIASES: Record<string, string> = {
+  z: "zhipu",
+  zai: "zhipu",
+  kimi: "moonshot",
+  moonshotai: "moonshot",
+  grok: "xai",
+  spacexai: "xai",
+  x: "xai",
+  qwen: "alibaba",
+};

@@ -8,7 +8,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
-import { EFFORTS, modelKey, splitEffort, type Observation } from "./fit.ts";
+import { EFFORTS, labKey, modelKey, splitEffort, type Observation } from "./fit.ts";
 
 export interface SourceInfo {
   name: string;
@@ -41,6 +41,8 @@ export interface Loaded {
   released: Map<string, string>;
   /** `modelKey` → the name as the source spells it. */
   names: Map<string, string>;
+  /** `modelKey` → `labKey` of who made it. */
+  labs: Map<string, string>;
 }
 
 /** Vals answers a browser-like agent only; nothing here identifies who is asking. */
@@ -153,7 +155,12 @@ const COST = [
  * the best counts, with that row's cost.
  */
 export function parseEpoch(bench: string, text: string): Loaded {
-  const loaded: Loaded = { observations: [], released: new Map(), names: new Map() };
+  const loaded: Loaded = {
+    observations: [],
+    released: new Map(),
+    names: new Map(),
+    labs: new Map(),
+  };
   const rows = parseCsv(text);
   const first = rows[0];
   if (!first || !("Model version" in first)) return loaded;
@@ -173,6 +180,7 @@ export function parseEpoch(bench: string, text: string): Loaded {
     const model = modelKey(name);
     if (r["Release date"]) loaded.released.set(model, r["Release date"]);
     if (!loaded.names.has(model)) loaded.names.set(model, name);
+    if (r["Organization"]) loaded.labs.set(model, labKey(r["Organization"]));
     const key = `${model}|${effort}`;
     const share = score / scale;
     if ((best.get(key)?.score ?? -1) >= share) continue;
@@ -225,7 +233,12 @@ const ENTITIES: Record<string, string> = {
  * A page whose props change shape yields nothing, which the build reports.
  */
 export function parseVals(slug: string, html: string): Loaded {
-  const loaded: Loaded = { observations: [], released: new Map(), names: new Map() };
+  const loaded: Loaded = {
+    observations: [],
+    released: new Map(),
+    names: new Map(),
+    labs: new Map(),
+  };
   let overall: Record<string, unknown> | null = null;
   let size = 0;
   for (const match of html.matchAll(/props="([^"]*)"/g)) {
@@ -251,6 +264,7 @@ export function parseVals(slug: string, html: string): Loaded {
     const cost = result["cost_per_test"];
     const latency = result["latency"];
     loaded.names.set(model, id.slice(id.indexOf("/") + 1));
+    if (id.includes("/")) loaded.labs.set(model, labKey(id));
     loaded.observations.push({
       model,
       // Some pages give a number here (a sampling setting); only a named effort is one.
@@ -278,7 +292,12 @@ export function parseVals(slug: string, html: string): Loaded {
  * whichever benchmarks a model happens to have.
  */
 export function parseBenchlm(models: string, benchmarks: string): Loaded {
-  const loaded: Loaded = { observations: [], released: new Map(), names: new Map() };
+  const loaded: Loaded = {
+    observations: [],
+    released: new Map(),
+    names: new Map(),
+    labs: new Map(),
+  };
   type Item = Record<string, unknown>;
   const items = (text: string): Item[] => {
     const parsed = JSON.parse(text) as { items?: unknown };
@@ -298,6 +317,7 @@ export function parseBenchlm(models: string, benchmarks: string): Loaded {
     const model = modelKey(slug);
     if (typeof item["releaseDate"] === "string") loaded.released.set(model, item["releaseDate"]);
     loaded.names.set(model, typeof item["model"] === "string" ? item["model"] : slug);
+    if (typeof item["creator"] === "string") loaded.labs.set(model, labKey(item["creator"]));
     for (const group of Object.values(groups)) {
       if (!group || typeof group !== "object") continue;
       for (const [key, value] of Object.entries(group)) {
@@ -326,9 +346,13 @@ export function parseBenchlm(models: string, benchmarks: string): Loaded {
 /** Vals pages that restate other pages (its indexes) or rate something other than a model. */
 const VALS_SKIP = /(_index$|^inference_provider$|^web_search$)/;
 
-/** Everything the cache holds, parsed. Epoch's dates also date the models Vals lists. */
+/**
+ * Everything the cache holds, parsed. Epoch's dates also date the models
+ * Vals lists; a model's name and lab are the first source's that has them,
+ * with Vals last since it gives an id and a gateway's vendor prefix.
+ */
 export function loadSources(cache: string): Loaded & { files: Record<string, number> } {
-  const all: Loaded = { observations: [], released: new Map(), names: new Map() };
+  const all: Loaded = { observations: [], released: new Map(), names: new Map(), labs: new Map() };
   const files: Record<string, number> = { epoch: 0, vals: 0, benchlm: 0 };
   const merge = (part: Loaded, source: string): void => {
     if (!part.observations.length) return;
@@ -336,6 +360,7 @@ export function loadSources(cache: string): Loaded & { files: Record<string, num
     all.observations.push(...part.observations);
     for (const [k, v] of part.released) all.released.set(k, v);
     for (const [k, v] of part.names) if (!all.names.has(k)) all.names.set(k, v);
+    for (const [k, v] of part.labs) if (!all.labs.has(k)) all.labs.set(k, v);
   };
   const epoch = path.join(cache, "epoch");
   for (const file of existsSync(epoch) ? readdirSync(epoch).sort() : []) {
@@ -349,12 +374,6 @@ export function loadSources(cache: string): Loaded & { files: Record<string, num
       const model = modelKey(splitEffort(r["model_version"] ?? "").name);
       if (r["date"] && !all.released.has(model)) all.released.set(model, r["date"]);
     }
-  const vals = path.join(cache, "vals");
-  for (const file of existsSync(vals) ? readdirSync(vals).sort() : []) {
-    const slug = file.replace(/\.html$/, "");
-    if (!file.endsWith(".html") || VALS_SKIP.test(slug)) continue;
-    merge(parseVals(slug, readFileSync(path.join(vals, file), "utf8")), "vals");
-  }
   const benchlm = path.join(cache, "benchlm");
   if (existsSync(path.join(benchlm, "models.json")))
     merge(
@@ -364,5 +383,11 @@ export function loadSources(cache: string): Loaded & { files: Record<string, num
       ),
       "benchlm",
     );
+  const vals = path.join(cache, "vals");
+  for (const file of existsSync(vals) ? readdirSync(vals).sort() : []) {
+    const slug = file.replace(/\.html$/, "");
+    if (!file.endsWith(".html") || VALS_SKIP.test(slug)) continue;
+    merge(parseVals(slug, readFileSync(path.join(vals, file), "utf8")), "vals");
+  }
   return { ...all, files };
 }

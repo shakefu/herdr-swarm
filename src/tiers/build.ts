@@ -1,25 +1,16 @@
 /**
  * `script/tiers`: fetch the benchmark sources, fit them and write
- * `data/tiers.json`, the table a tier is resolved against.
+ * `data/tiers.json`, the table `select.ts` picks a model from.
  *
  *   node src/tiers/build.ts [--offline] [--cache DIR] [--out FILE] [--since YYYY-MM-DD]
- *                           [--lags M,M,...] [--per-tenfold X]
+ *                           [--bootstrap N]
  */
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { parseArgs } from "node:util";
 
-import {
-  costShift,
-  fitFactor,
-  logit,
-  median,
-  tierOf,
-  unitKey,
-  type Observation,
-  type Table,
-} from "./fit.ts";
-import { fetchSources, loadSources, SOURCES, type SourceInfo } from "./sources.ts";
+import { fitFactor, logit, median, seeded, unitKey, type Observation, type Table } from "./fit.ts";
+import { fetchSources, loadSources, SOURCES, type Loaded, type SourceInfo } from "./sources.ts";
 
 /** One (model, effort) in `data/tiers.json`. */
 export interface TierEntry {
@@ -27,28 +18,27 @@ export interface TierEntry {
   model: string;
   /** The name as the first source spells it. */
   name: string;
+  /** `labKey` of who made it; null when no source says. */
+  lab: string | null;
   /** `unknown`: the sources did not say, which in practice is the model's default. */
   effort: string;
-  /**
-   * 1 is the frontier. `abilityTier` moved by cost, but never into or out
-   * of tier 1: the frontier is a fact about ability, not about price.
-   */
-  tier: number;
-  /**
-   * The tier by ability alone: 1 when it is at least as good as the best
-   * model of `lags[0]` months ago, 2 for `lags[1]`, and so on. A unit on
-   * under `minEvidence` benchmarks is never above 2.
-   */
-  abilityTier: number;
   /** The fitted factor: mean 0, deviation 1 over the units in the file. */
   ability: number;
+  /**
+   * The standard error of `ability`: its spread when the fit is run again on
+   * benchmarks drawn with replacement, widened for a unit on few results.
+   * Two units closer than this cannot be
+   * told apart; a unit with a large one rests on too little to be trusted.
+   * null: it fell out of most of those fits, which is as unsure as it gets.
+   */
+  error: number | null;
   /** Cost per task against the median unit (0.1 is a tenth); null when under two benchmarks priced it. */
   cost: number | null;
   /** Seconds per task against the median unit; null when under three benchmarks timed it. */
   latency: number | null;
   /** How far its coding-agent results sit above (+) or below (−) its ability; null under two such results. */
   coding: number | null;
-  /** How many benchmarks the ability rests on. Under 8 is thin. */
+  /** How many benchmarks the ability rests on. */
   benchmarks: number;
   released: string | null;
 }
@@ -59,75 +49,99 @@ export interface TiersFile {
   method: {
     /** Models released before this were not fitted. */
     since: string;
-    /** How many months back each tier's bar was the best there was. */
-    lags: number[];
-    /** The lowest ability of each tier but the last: the frontier as of each lag. */
-    bounds: number[];
-    /** Tiers a tenfold cost difference is worth. */
-    perTenfold: number;
-    /** The benchmarks a unit needs to set a bar or to be in tier 1. */
-    minEvidence: number;
+    /** The fits the errors come from. */
+    bootstrap: number;
+    /**
+     * The ability one level spans: twice the median error, about the
+     * smallest difference these benchmarks can tell apart.
+     */
+    step: number;
+    /** A unit with a larger error is not picked: its ability is a guess. */
+    maxError: number;
   };
+  /** Best ability first. */
   entries: TierEntry[];
 }
 
 /** The benchmarks where an agent works in a repository or a terminal. */
 const CODING =
-  /^(epoch:(terminalbench|deepswe|cursorbench|frontierswe|swe_bench_verified|mirrorcode|gso)|vals:(terminal-bench|swebench|programbench|code-migration|vibe-code|srebench|skillsbench))/;
+  /^(epoch:(terminalbench|deepswe|cursorbench|frontierswe|swe_bench_verified|mirrorcode|gso)|vals:(terminal-bench|swebench|programbench|code-migration|vibe-code|srebench|skillsbench)|benchlm:(swe|terminalBench|deepSwe|cursorBench|frontierSwe|frontierCode|programBench))/;
 
 const round = (x: number, places = 3): number => Number(x.toFixed(places));
 
 export interface BuildOptions {
   since: string;
-  /** The build's date, `YYYY-MM-DD`: what the lags count back from. */
-  now: string;
-  lags: number[];
-  perTenfold: number;
-  minEvidence: number;
+  /** How many times the fit is run again for the errors. */
+  bootstrap: number;
+  /** Seeds the resampling, so the same sources give the same file. */
+  seed: number;
 }
 
-/** `date` less `months`, as `YYYY-MM-DD`. */
-export function monthsBefore(date: string, months: number): string {
-  const d = new Date(`${date}T00:00:00Z`);
-  d.setUTCMonth(d.getUTCMonth() - months);
-  return d.toISOString().slice(0, 10);
-}
-
-function table(observations: Observation[], pick: (o: Observation) => number | undefined): Table {
+function table(
+  observations: Observation[],
+  pick: (o: Observation) => number | undefined,
+  rename: (bench: string) => string[] = (bench) => [bench],
+): Table {
   const out: Table = new Map();
   for (const o of observations) {
     const value = pick(o);
     if (value === undefined) continue;
     const unit = unitKey(o.model, o.effort);
     const row = out.get(unit) ?? new Map<string, number>();
-    row.set(o.bench, value);
+    for (const bench of rename(o.bench)) row.set(bench, value);
     out.set(unit, row);
   }
   return out;
 }
 
+const ABILITY = { minUnits: 8, minBenches: 4, scaled: true };
+
 /**
- * Ability, cost and tier for every unit released since `opts.since`.
- *
- * A tier is a distance behind the frontier in time, not a share of the
- * field: tier 1 is at least as good as the best model that existed
- * `lags[0]` months ago, tier 2 as the best of `lags[1]` months ago, and so
- * on. The field has a long tail of small and old models, so cuts by count
- * or by variance put dozens of models next to the few that lead; the best
- * of N months ago is a bar that does not move with how many weak models a
- * source lists, and it rises by itself as models are released.
+ * The spread of each unit's ability over `rounds` fits, each on as many
+ * benchmarks as there are, drawn with replacement: how much the answer
+ * depends on which benchmarks happened to be run. A unit that drops out of
+ * a round (too few of its benchmarks drawn) has no value for that round.
  */
+function errors(observations: Observation[], opts: BuildOptions): Map<string, number> {
+  const benches = [...new Set(observations.map((o) => o.bench))].sort();
+  const random = seeded(opts.seed);
+  const draws = new Map<string, number[]>();
+  for (let round = 0; round < opts.bootstrap; round++) {
+    const copies = new Map<string, string[]>();
+    benches.forEach((_, i) => {
+      const bench = benches[Math.floor(random() * benches.length)] ?? "";
+      copies.set(bench, [...(copies.get(bench) ?? []), `${bench}#${i}`]);
+    });
+    const fit = fitFactor(
+      table(
+        observations,
+        (o) => logit(o.score),
+        (bench) => copies.get(bench) ?? [],
+      ),
+      ABILITY,
+    );
+    for (const [unit, value] of fit.score) draws.set(unit, [...(draws.get(unit) ?? []), value]);
+  }
+  const out = new Map<string, number>();
+  for (const [unit, values] of draws) {
+    if (values.length < opts.bootstrap / 2) continue;
+    const mean = values.reduce((a, b) => a + b, 0) / values.length;
+    out.set(unit, Math.sqrt(values.reduce((a, b) => a + (b - mean) ** 2, 0) / values.length));
+  }
+  return out;
+}
+
+/** Ability, its error and cost for every unit released since `opts.since`. */
 export function buildEntries(
-  observations: Observation[],
-  released: Map<string, string>,
-  names: Map<string, string>,
+  loaded: Pick<Loaded, "observations" | "released" | "names" | "labs">,
   opts: BuildOptions,
-): { entries: TierEntry[]; bounds: number[] } {
+): { entries: TierEntry[]; step: number; maxError: number } {
+  const { released, names, labs } = loaded;
   // A model no source dates cannot be told from an old one, so it is left out.
-  const recent = observations.filter((o) => (released.get(o.model) ?? "") >= opts.since);
+  const recent = loaded.observations.filter((o) => (released.get(o.model) ?? "") >= opts.since);
   const ability = fitFactor(
     table(recent, (o) => logit(o.score)),
-    { minUnits: 8, minBenches: 4, scaled: true },
+    ABILITY,
   );
   const offsets = { minUnits: 6, scaled: false };
   const cost = fitFactor(
@@ -138,43 +152,45 @@ export function buildEntries(
     table(recent, (o) => (o.latency ? Math.log10(o.latency) : undefined)),
     { ...offsets, minBenches: 3 },
   );
+  const spread = errors(recent, opts);
   const units = [...ability.score.keys()];
-  const evidence = (unit: string): number => ability.residual.get(unit)?.size ?? 0;
-  const modelOf = (unit: string): string => unit.slice(0, unit.indexOf("|"));
-  // The best there was on a date: only a unit with enough benchmarks sets a bar.
-  const frontier = (date: string): number =>
-    Math.max(
-      ...units
-        .filter((u) => evidence(u) >= opts.minEvidence && (released.get(modelOf(u)) ?? "") <= date)
-        .map((u) => ability.score.get(u) ?? -Infinity),
+  // What one result scatters around its unit's ability, over every result there is.
+  const misses = [...ability.residual.values()].flatMap((row) => [...row.values()]);
+  const scatter = misses.reduce((a, r) => a + r * r, 0) / Math.max(misses.length, 1);
+  /**
+   * Two things make an ability unsure, and they add. Which benchmarks were
+   * run: the spread over the resampled fits. And how few: a unit on four
+   * results is pinned no better than four noisy readings allow, however
+   * well those four agree with each other across resamples.
+   */
+  const errorOf = (unit: string): number | null => {
+    const resampled = spread.get(unit);
+    if (resampled === undefined) return null;
+    const weight = [...(ability.residual.get(unit)?.keys() ?? [])].reduce(
+      (a, bench) => a + (ability.loading.get(bench) ?? 1) ** 2,
+      0,
     );
-  const bounds = opts.lags
-    .map((months) => frontier(monthsBefore(opts.now, months)))
-    .filter((bound) => Number.isFinite(bound));
-  const width =
-    bounds.length > 1 ? ((bounds[0] ?? 0) - (bounds.at(-1) ?? 0)) / (bounds.length - 1) : 1;
+    return Math.sqrt(resampled ** 2 + scatter / Math.max(weight, 1e-9));
+  };
   const against = (fit: typeof cost): number =>
     median(units.flatMap((u) => (fit.score.has(u) ? [fit.score.get(u) ?? 0] : [])));
   const costMedian = against(cost);
   const latencyMedian = against(latency);
   const entries = units.map((unit): TierEntry => {
     const [model = "", effort = "unknown"] = unit.split("|");
-    const score = ability.score.get(unit) ?? 0;
     const logCost = cost.score.has(unit) ? (cost.score.get(unit) ?? 0) - costMedian : null;
     const logLatency = latency.score.has(unit)
       ? (latency.score.get(unit) ?? 0) - latencyMedian
       : null;
     const residual = ability.residual.get(unit) ?? new Map<string, number>();
     const coding = [...residual].filter(([bench]) => CODING.test(bench)).map(([, r]) => r);
-    const abilityTier = Math.max(tierOf(score, bounds), residual.size < opts.minEvidence ? 2 : 1);
-    const shifted = score + (logCost === null ? 0 : costShift(logCost, width, opts.perTenfold));
     return {
       model,
       name: names.get(model) ?? model,
+      lab: labs.get(model) ?? null,
       effort,
-      tier: abilityTier === 1 ? 1 : Math.max(tierOf(shifted, bounds), 2),
-      abilityTier,
-      ability: round(score),
+      ability: round(ability.score.get(unit) ?? 0),
+      error: ((e) => (e === null ? null : round(e)))(errorOf(unit)),
       cost: logCost === null ? null : round(10 ** logCost),
       latency: logLatency === null ? null : round(10 ** logLatency),
       coding:
@@ -183,10 +199,9 @@ export function buildEntries(
       released: released.get(model) ?? null,
     };
   });
-  entries.sort(
-    (a, b) => a.tier - b.tier || b.ability - a.ability || a.model.localeCompare(b.model),
-  );
-  return { entries, bounds: bounds.map((b) => round(b)) };
+  entries.sort((a, b) => b.ability - a.ability || a.model.localeCompare(b.model));
+  const typical = median(entries.flatMap((e) => (e.error === null ? [] : [e.error])));
+  return { entries, step: round(2 * typical), maxError: round(2 * typical) };
 }
 
 async function main(): Promise<void> {
@@ -196,54 +211,39 @@ async function main(): Promise<void> {
       cache: { type: "string", default: ".cache/tiers" },
       out: { type: "string", default: "data/tiers.json" },
       since: { type: "string" },
-      lags: { type: "string", default: "2,5,8,12" },
-      "per-tenfold": { type: "string", default: "0.5" },
+      bootstrap: { type: "string", default: "100" },
     },
   });
   const now = new Date();
-  const today = now.toISOString().slice(0, 10);
-  const lags = values.lags.split(",").map(Number);
-  // Half a year past the last lag, so the oldest bar has models under it.
-  const since = values.since ?? monthsBefore(today, Math.max(...lags) + 6);
+  // Eighteen months: every model an agent still offers, and enough of them to fit.
+  const since =
+    values.since ??
+    new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 18, now.getUTCDate()))
+      .toISOString()
+      .slice(0, 10);
   if (!values.offline) await fetchSources(values.cache);
   const loaded = loadSources(values.cache);
-  const opts = {
-    since,
-    now: today,
-    lags,
-    perTenfold: Number(values["per-tenfold"]),
-    minEvidence: 8,
-  };
-  const built = buildEntries(loaded.observations, loaded.released, loaded.names, opts);
+  const opts = { since, bootstrap: Number(values.bootstrap), seed: 1 };
+  const built = buildEntries(loaded, opts);
   if (built.entries.length < 50)
     throw new Error(
       `only ${built.entries.length} entries from ${JSON.stringify(loaded.files)}: a source changed shape`,
     );
   const file: TiersFile = {
-    generated: today,
+    generated: now.toISOString().slice(0, 10),
     sources: Object.entries(SOURCES).map(([id, info]) => ({
       ...info,
       files: loaded.files[id] ?? 0,
     })),
-    method: {
-      since,
-      lags,
-      bounds: built.bounds,
-      perTenfold: opts.perTenfold,
-      minEvidence: opts.minEvidence,
-    },
+    method: { since, bootstrap: opts.bootstrap, step: built.step, maxError: built.maxError },
     entries: built.entries,
   };
   mkdirSync(path.dirname(values.out), { recursive: true });
   writeFileSync(values.out, `${JSON.stringify(file, null, 1)}\n`);
-  const sizes = Array.from(
-    { length: built.bounds.length + 1 },
-    (_, i) => built.entries.filter((e) => e.tier === i + 1).length,
-  );
-  const leaders = [...new Set(built.entries.filter((e) => e.tier === 1).map((e) => e.model))];
+  const steady = built.entries.filter((e) => e.error !== null && e.error <= built.maxError);
   console.log(
-    `${values.out}: ${built.entries.length} entries since ${since}, tiers ${sizes.join("/")}, ` +
-      `files ${JSON.stringify(loaded.files)}\ntier 1: ${leaders.join(", ")}`,
+    `${values.out}: ${built.entries.length} entries since ${since} (${steady.length} within the error limit), ` +
+      `step ${built.step}, files ${JSON.stringify(loaded.files)}`,
   );
 }
 

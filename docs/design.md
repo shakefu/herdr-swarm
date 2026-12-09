@@ -1866,33 +1866,38 @@ opus`), and nothing can change it from outside afterwards; A2A exposes
   with a template and says why, and `config` refuses a terminal that is
   not a bridge.
 
-## Model tiers
+## Model selection
 
 A caller that picks `--model` has to know which models each agent offers
-and how good each is this month. A tier says what the work needs instead:
-tier 1 is the strongest, and any agent whose model sits in the tier will
-do. That also lets the same request land on whichever subscription still
-has tokens. `data/tiers.json` is the table a tier is resolved against; it
-is generated, committed, and rebuilt by `script/tiers`.
+and how good each is this month. A level says what the work needs instead:
+level 0 is the best model there is, level 1 one step under it or better,
+and so on, and any agent that offers a model at the level will do. That
+also lets the same request land on whichever subscription still has
+tokens. `data/tiers.json` is the table a level is resolved against; it is
+generated, committed, and rebuilt by `script/tiers`. `src/tiers/select.ts`
+picks from it.
+
+### The table
 
 - The unit is a model at an effort (`gpt-6-2-astra|low`), not a model:
-  the same model spans tiers across its efforts, at very different cost.
-  The effort is `unknown` where a source does not state it, which in
-  practice is the model's default.
+  the same model spans a wide range across its efforts, at very different
+  cost. The effort is `unknown` where a source does not state it, which
+  in practice is the model's default.
 - Sources (`src/tiers/sources.ts`): Epoch AI's Benchmarking Hub (a ZIP of
-  one CSV per benchmark, keyed `<model>_<effort>`) and Vals AI (no export:
+  one CSV per benchmark, keyed `<model>_<effort>`), Vals AI (no export:
   each benchmark page carries its table as an Astro island's props, with
   cost and latency per test), both CC BY 4.0, and BenchLM (JSON of
   results other people published, one per model with no effort stated;
   what it restates from Vals is read from Vals instead). BenchLM is CC
   BY-NC 4.0, so `data/tiers.json` is not for commercial use while it is
-  a source; taking it out is one entry in `SOURCES`. Only results that are a
-  share or a percentage are used. A page or file that changes shape
+  a source; taking it out is one entry in `SOURCES`. Only results that
+  are a share or a percentage are used. A page or file that changes shape
   yields nothing, and the build fails under fifty entries rather than
   write a thin table.
 - Names: `modelKey` gives one spelling across sources (lower case, no
   vendor prefix, `.` and `_` as `-`, no snapshot date). The same key is
-  what a model name an agent offers is matched against.
+  what a model name an agent offers is matched against. `labKey` does the
+  same for who made the model.
 - Ability (`fitFactor`): no model takes every benchmark, so raw averages
   compare different tests. One factor is fitted under the table with
   holes, `logit(score) ≈ loading[bench] × ability[unit] + offset[bench]`,
@@ -1901,37 +1906,69 @@ is generated, committed, and rebuilt by `script/tiers`.
   benchmarks alone it ranks models the same (rank correlation 0.98 over
   104 models, 2026-12-08). What a unit does beyond its ability on those
   benchmarks is kept as `coding`, the mean residual.
+- Error: every ability has a standard error. The fit is run a hundred
+  more times on benchmarks drawn with replacement (`--bootstrap`), and
+  the spread of a unit's ability over those is how much it depends on
+  which benchmarks were run; to that is added what a unit on few results
+  cannot know, the scatter of one result over the unit's summed loadings.
+  The median error is about 0.16, where neighbouring models at the top
+  sit 0.01 to 0.08 apart.
 - Cost: log10 dollars per task, fitted the same way with every loading at
   1, as an offset from each benchmark's mean. It is reported against the
   median unit (`cost: 0.1` is a tenth). Latency likewise; it follows cost
   only loosely (0.46), so it is its own field.
-- Tiers are distances behind the frontier in time, not shares of the
-  field. Tier 1 is at least as good as the best model that existed two
-  months ago; tier 2 as the best of five months ago; tier 3, eight; tier
-  4, twelve; tier 5 is the rest (`--lags 2,5,8,12`). The field has a long
-  tail of small and old models, so cuts by count or by variance (natural
-  breaks were tried first) put dozens of models beside the handful that
-  lead. The best of N months ago is a bar that does not move with how
-  many weak models a source lists, and it rises by itself as models are
-  released: this year's frontier model drifts down a tier as it is
-  passed. On 2026-12-08 tier 1 held six models.
-- Only a unit on eight benchmarks or more sets a bar, and a unit on
-  fewer is never above tier 2 (`minEvidence`).
-- Cost moves a unit between the lower tiers: a tenfold cost difference
-  from the median is worth half a tier (`--per-tenfold`), so a cheap unit
-  high in tier 3 becomes tier 2. It never moves a unit into or out of
-  tier 1: the frontier is a fact about ability, not about price.
-  `abilityTier` is the tier before cost, `tier` after.
-- A unit needs four benchmarks to be listed and two priced ones to have
-  a cost. `benchmarks` says how many it rests on; thin units of one
-  model can come out of order across efforts.
 - Models released in the eighteen months before the build are fitted
-  (`--since`): the oldest bar needs the models under it. A model no
-  source dates is left out.
+  (`--since`). A model no source dates is left out.
 
-Not built yet: resolving a tier to an agent, model and effort at `spawn`
-(against the agent cache, by `modelKey`); the weekly rebuild in CI;
-falling over to another agent in the tier when one is out of tokens.
+### Why there are no tiers
+
+The table had tiers first, and two ways of cutting them were tried:
+natural breaks on ability, and a bar per tier at the best model of some
+months ago. Both draw a line through a run of abilities that has no gaps:
+on 2026-12-08 a Gaussian mixture preferred one group to any split, the
+density had no valley above 0.35, and the largest gap near the top (0.08)
+was half an error. A line there puts models that cannot be told apart on
+opposite sides of it, and which side depends on the day.
+
+So the table carries the ability and its error, and the grouping happens
+at the pick.
+
+### A pick (`select`)
+
+- `level`: 0 is the frontier. Level n is a bar n steps under the best
+  model; a step is twice the median error (`method.step`), about the
+  smallest difference the benchmarks can tell apart. The bar is one-sided:
+  a model clears it by being at least that good, so a model at the front
+  that is also cheap is a candidate at every level.
+- One draw per model of how far off its measured ability is, shared by
+  its entries (the efforts of a model are tested on much the same
+  benchmarks and are wrong together). A model just under a bar clears it
+  on some draws, in proportion to its error; that is the soft edge, and
+  it is also why two picks at one level differ.
+- At level 0 cost does not count. A model stands with the entry it can
+  best be held to (ability less two errors, so no model leads on four
+  results) and the highest draw wins. On 2026-12-08 that picked
+  `gpt-6-2-astra` 40% of the time, `claude-fable-5-2` 32%,
+  `gemini-4-neon` 17%, and `gpt-6-2-sol` and `gemini-4-carbon` 4% each.
+- Under level 0 each model stands with its cheapest entry that cleared
+  the bar, and the pick among models is weighted by `cost ** -costPull`
+  (1 by default; 0 picks evenly). An entry no benchmark priced takes its
+  model's dearest known price.
+- `count`: several picks, each of a different lab while labs last: a
+  review by a second model is worth less from the first one's sibling.
+  `avoid`: models whose labs are passed over ("not the one that wrote
+  this"), unless no other lab is left.
+- `available`: which entries can be run here. The level counts down from
+  the best of those, so level 0 on a machine with two agents is the
+  better of the two.
+- An entry whose error is over `method.maxError` (twice the median), or
+  that has none, is never picked.
+- `standings` runs the same pick many times and gives each model's share:
+  what a caller is shown before it picks is what it would get.
+
+Not built yet: the `spawn` option and the MCP tool that take a level and
+resolve it against the agent cache by `modelKey`; the weekly rebuild in
+CI; treating an agent that is out of tokens as not available.
 
 ## Decisions
 

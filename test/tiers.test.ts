@@ -1,15 +1,17 @@
 import { describe, expect, it } from "vitest";
 
-import { buildEntries, monthsBefore } from "../src/tiers/build.ts";
+import { buildEntries, type TierEntry, type TiersFile } from "../src/tiers/build.ts";
 import {
-  costShift,
   fitFactor,
+  labKey,
   modelKey,
+  normal,
+  seeded,
   splitEffort,
-  tierOf,
   type Observation,
   type Table,
 } from "../src/tiers/fit.ts";
+import { select, standings } from "../src/tiers/select.ts";
 import { parseBenchlm, parseCsv, parseEpoch, parseVals } from "../src/tiers/sources.ts";
 
 describe("model names", () => {
@@ -95,79 +97,204 @@ describe("fitFactor", () => {
   });
 });
 
-describe("tiers", () => {
-  it("counts a tier by the bounds a value is under", () => {
-    expect([9, 8.8, 8.7, 5, 4.9, 0].map((v) => tierOf(v, [8.8, 5]))).toEqual([1, 1, 2, 2, 3, 3]);
+describe("labs and draws", () => {
+  it("gives one key for a lab however a source names it", () => {
+    expect(["Google DeepMind", "google/gemini-4-neon", "Google"].map(labKey)).toEqual([
+      "google",
+      "google",
+      "google",
+    ]);
+    expect(["Z.ai", "zai/glm-5.3", "Moonshot AI", "kimi/kimi-k3", "SpaceXAI"].map(labKey)).toEqual([
+      "zhipu",
+      "zhipu",
+      "moonshot",
+      "moonshot",
+      "xai",
+    ]);
   });
 
-  it("counts a tenth of the cost as half a tier", () => {
-    expect(costShift(-1, 0.8, 0.5)).toBeCloseTo(0.4);
-    expect(costShift(1, 0.8, 0.5)).toBeCloseTo(-0.4);
+  it("repeats a seeded stream and draws around the mean", () => {
+    const a = seeded(3);
+    const b = seeded(3);
+    expect([a(), a(), a()]).toEqual([b(), b(), b()]);
+    const draws = Array.from({ length: 4000 }, () => normal(2, 0.5, a));
+    const mean = draws.reduce((x, y) => x + y, 0) / draws.length;
+    const spread = Math.sqrt(draws.reduce((x, y) => x + (y - mean) ** 2, 0) / draws.length);
+    expect(mean).toBeCloseTo(2, 1);
+    expect(spread).toBeCloseTo(0.5, 1);
   });
+});
 
-  it("counts months back across a year's end", () => {
-    expect(monthsBefore("2026-12-08", 2)).toBe("2026-10-08");
-    expect(monthsBefore("2026-02-08", 5)).toBe("2025-09-08");
-  });
-
-  it("sets each tier's bar at the best model of some months ago", () => {
-    // name: [released, strength, cost, benchmarks]
-    const field: Record<string, [string, number, number, number]> = {
-      lead: ["2026-11-01", 0.9, 1000, 5],
-      bar1: ["2026-09-01", 0.8, 1, 5], // the best there was two months ago
-      mid: ["2026-10-15", 0.7, 1, 5],
-      bar2: ["2026-05-01", 0.6, 1, 5], // the best there was six months ago
-      late: ["2026-11-10", 0.5, 1, 5],
-      old: ["2026-01-01", 0.4, 1, 5],
-      thin: ["2026-11-20", 0.95, 1, 4], // too few benchmarks to lead or to set a bar
-      cheap: ["2026-11-15", 0.55, 0.001, 5],
-      nearly: ["2026-11-16", 0.78, 0.001, 5],
-    };
+describe("buildEntries", () => {
+  it("gives every unit an ability and an error, wider on fewer results", () => {
     const observations: Observation[] = [];
     const released = new Map<string, string>([["ancient", "2020-01-01"]]);
-    for (const [model, [date, strength, cost, benches]] of Object.entries(field)) {
-      released.set(model, date);
+    const random = seeded(11);
+    // m0..m11 took all twelve benchmarks; `thin` is as strong as m5 and took four.
+    const field: Array<[string, number, number]> = Array.from({ length: 12 }, (_, i) => [
+      `m${i}`,
+      i,
+      12,
+    ]);
+    field.push(["thin", 5, 4]);
+    for (const [model, strength, benches] of field) {
+      released.set(model, "2026-06-01");
       for (let b = 0; b < benches; b++)
         observations.push({
           model,
           effort: "high",
           bench: `b${b}`,
-          score: strength + b * 0.01,
-          cost,
+          score: 0.2 + strength * 0.05 + (random() - 0.5) * 0.08,
+          cost: (strength + 1) * (b + 1),
         });
     }
     for (const model of ["ancient", "undated"])
-      for (let b = 0; b < 5; b++)
+      for (let b = 0; b < 12; b++)
         observations.push({ model, effort: "high", bench: `b${b}`, score: 0.99 });
-    const { entries, bounds } = buildEntries(
-      observations,
-      released,
-      new Map([["lead", "Lead 1"]]),
+    const { entries, step, maxError } = buildEntries(
       {
-        since: "2025-06-01",
-        now: "2026-12-01",
-        lags: [2, 6],
-        perTenfold: 0.5,
-        minEvidence: 5,
+        observations,
+        released,
+        names: new Map([["m3", "Model Three"]]),
+        labs: new Map([["m3", "acme"]]),
       },
+      { since: "2026-01-01", bootstrap: 30, seed: 1 },
     );
     const of = (model: string) => entries.find((e) => e.model === model);
-    expect(entries.map((e) => e.model).sort()).toEqual(Object.keys(field).sort());
-    expect(bounds).toEqual([of("bar1")?.ability, of("bar2")?.ability]);
-    const tiers = Object.fromEntries(entries.map((e) => [e.model, [e.abilityTier, e.tier]]));
-    expect(tiers).toEqual({
-      lead: [1, 1], // dear, and still the frontier
-      bar1: [1, 1],
-      mid: [2, 2],
-      bar2: [2, 2],
-      late: [3, 3],
-      old: [3, 3],
-      thin: [2, 2],
-      cheap: [3, 2],
-      nearly: [2, 2], // no price buys tier 1
+    expect(entries).toHaveLength(13);
+    expect(entries.map((e) => e.ability)).toEqual(
+      [...entries.map((e) => e.ability)].sort((a, b) => b - a),
+    );
+    expect(of("m10")?.ability).toBeGreaterThan(of("m2")?.ability ?? 9);
+    expect(of("m3")).toMatchObject({
+      name: "Model Three",
+      lab: "acme",
+      benchmarks: 12,
+      effort: "high",
     });
-    expect(of("lead")).toMatchObject({ name: "Lead 1", benchmarks: 5, released: "2026-11-01" });
-    expect(of("cheap")?.cost).toBeLessThan(0.01);
+    expect(of("m0")).toMatchObject({ lab: null, released: "2026-06-01" });
+    expect(of("thin")?.error ?? 0).toBeGreaterThan(of("m5")?.error ?? 9);
+    expect(of("thin")?.benchmarks).toBe(4);
+    expect(of("m0")?.cost ?? 9).toBeLessThan(of("m9")?.cost ?? 0);
+    expect(step).toBeGreaterThan(0);
+    expect(maxError).toBe(step);
+  });
+});
+
+describe("select", () => {
+  const entry = (
+    model: string,
+    lab: string,
+    ability: number,
+    cost: number | null,
+    more: Partial<TierEntry> = {},
+  ): TierEntry => ({
+    model,
+    name: model.toUpperCase(),
+    lab,
+    effort: "unknown",
+    ability,
+    error: 0.1,
+    cost,
+    latency: null,
+    coding: null,
+    benchmarks: 30,
+    released: "2026-10-01",
+    ...more,
+  });
+  const file: TiersFile = {
+    generated: "2026-12-08",
+    sources: [],
+    method: { since: "2025-06-01", bootstrap: 100, step: 0.2, maxError: 0.2 },
+    entries: [
+      entry("lucky", "tiny", 3, 0.01, { error: 0.9, benchmarks: 4 }),
+      entry("alpha-2", "alpha", 1.6, 8),
+      entry("alpha-2", "alpha", 1.75, 9, { effort: "max", error: 0.19, benchmarks: 4 }),
+      entry("beta-2", "beta", 1.58, 2),
+      entry("gamma-2", "gamma", 1.5, 3),
+      entry("alpha-mini", "alpha", 1.35, 0.2),
+      entry("beta-2", "beta", 1.3, 0.5, { effort: "low" }),
+      entry("delta-1", "delta", 0.6, 0.01),
+    ],
+  };
+  const shares = (request: Parameters<typeof standings>[1]) =>
+    Object.fromEntries(
+      standings(file, { ...request, random: seeded(5) }, 1500).map((s) => [s.model, s.share]),
+    );
+
+  it("picks the frontier at level 0 by ability alone, among those it cannot tell apart", () => {
+    const share = shares({ level: 0 });
+    // alpha-2 costs four times beta-2 and is level with it: about even.
+    expect(share["alpha-2"]).toBeGreaterThan(0.35);
+    expect(share["beta-2"]).toBeGreaterThan(0.35);
+    expect(share["gamma-2"] ?? 0).toBeLessThan(0.2);
+    expect(share["delta-1"]).toBeUndefined();
+    // Too unsure to be picked at all, whatever it measured and however cheap.
+    expect(share["lucky"]).toBeUndefined();
+  });
+
+  it("holds a model at level 0 to its solid entry, not to a thin one that measured higher", () => {
+    const picked = new Set<string>();
+    const random = seeded(9);
+    for (let i = 0; i < 200; i++)
+      for (const e of select(file, { level: 0, random }))
+        if (e.model === "alpha-2") picked.add(e.effort);
+    expect([...picked]).toEqual(["unknown"]);
+  });
+
+  it("lets the cheaper models that clear the bar take most picks under level 0", () => {
+    const share = shares({ level: 2 });
+    // Bar 1.2: alpha-mini (0.2x) and beta-2 at low (0.5x) clear it and are the bargains.
+    expect(share["alpha-mini"]).toBeGreaterThan(share["beta-2"] ?? 9);
+    expect(share["beta-2"]).toBeGreaterThan(share["gamma-2"] ?? 9);
+    expect(share["gamma-2"]).toBeGreaterThan(share["alpha-2"] ?? 9);
+    expect(share["delta-1"]).toBeUndefined();
+    const even = shares({ level: 2, costPull: 0 });
+    expect(Math.abs((even["alpha-mini"] ?? 0) - (even["alpha-2"] ?? 0))).toBeLessThan(0.08);
+  });
+
+  it("stands a model with its cheapest entry that clears", () => {
+    const efforts = standings(file, { level: 2, random: seeded(2) }, 800);
+    expect(efforts.find((s) => s.model === "beta-2")).toMatchObject({ effort: "low", cost: 0.5 });
+  });
+
+  it("reaches a cheap weak model once the level is low enough", () => {
+    expect(shares({ level: 6 })["delta-1"]).toBeGreaterThan(0.5);
+  });
+
+  it("gives several picks different labs while labs last", () => {
+    const random = seeded(4);
+    for (let i = 0; i < 50; i++) {
+      const picks = select(file, { level: 2, count: 3, random });
+      expect(new Set(picks.map((e) => e.lab)).size).toBe(3);
+    }
+    const four = select(file, { level: 2, count: 4, random });
+    expect(four).toHaveLength(4);
+    expect(new Set(four.map((e) => e.model)).size).toBe(4);
+    expect(select(file, { level: 2, count: 9, random })).toHaveLength(4);
+  });
+
+  it("passes over the lab of a model to avoid, unless no other lab is left", () => {
+    const random = seeded(6);
+    for (let i = 0; i < 100; i++) {
+      const [pick] = select(file, { level: 2, avoid: ["Alpha 2"], random });
+      expect(pick?.lab).not.toBe("alpha");
+    }
+    const onlyAlpha = (e: TierEntry) => e.lab === "alpha";
+    const [pick] = select(file, { level: 2, avoid: ["alpha-2"], available: onlyAlpha, random });
+    expect(pick?.model).toBe("alpha-mini");
+  });
+
+  it("counts levels down from the best of what is available", () => {
+    const noAlpha = (e: TierEntry) => e.lab !== "alpha" && e.lab !== "beta";
+    const share = Object.fromEntries(
+      standings(file, { level: 0, available: noAlpha, random: seeded(8) }, 300).map((s) => [
+        s.model,
+        s.share,
+      ]),
+    );
+    expect(share["gamma-2"]).toBe(1);
+    expect(select(file, { level: 0, available: () => false })).toEqual([]);
   });
 });
 
@@ -181,11 +308,11 @@ describe("sources", () => {
 
   it("takes the best row of a model and effort from an Epoch file, with its cost", () => {
     const csv = [
-      "Model version,Agent,Accuracy mean,Release date,Cost per task",
-      "gpt-6.2-astra_max,Codex,0.61,2026-11-17,4.5",
-      "gpt-6.2-astra_max,Other,0.70,2026-11-17,9",
-      "gpt-6.2-astra_low,Codex,0.40,2026-11-17,",
-      ",Codex,0.9,2026-11-17,1",
+      "Model version,Agent,Accuracy mean,Release date,Cost per task,Organization",
+      "gpt-6.2-astra_max,Codex,0.61,2026-11-17,4.5,OpenAI",
+      "gpt-6.2-astra_max,Other,0.70,2026-11-17,9,OpenAI",
+      "gpt-6.2-astra_low,Codex,0.40,2026-11-17,,OpenAI",
+      ",Codex,0.9,2026-11-17,1,OpenAI",
     ].join("\n");
     const loaded = parseEpoch("epoch:t", csv);
     expect(loaded.observations).toEqual([
@@ -193,6 +320,7 @@ describe("sources", () => {
       { model: "gpt-6-2-astra", effort: "low", bench: "epoch:t", score: 0.4 },
     ]);
     expect(loaded.released.get("gpt-6-2-astra")).toBe("2026-11-17");
+    expect(loaded.labs.get("gpt-6-2-astra")).toBe("openai");
   });
 
   it("reads percentages as shares and skips a file that is neither", () => {
@@ -211,6 +339,7 @@ describe("sources", () => {
         {
           slug: "claude-opus-5-5",
           model: "Claude Opus 5.5",
+          creator: "Anthropic",
           releaseDate: "2026-09-22",
           benchmarks: {
             coding: { swePro: 89.9, valsSweBench: 97 },
@@ -239,6 +368,7 @@ describe("sources", () => {
     ]);
     expect(loaded.released.get("claude-opus-5-5")).toBe("2026-09-22");
     expect(loaded.names.get("gpt-6-2-sol")).toBe("GPT-6.2 Sol");
+    expect(loaded.labs.get("claude-opus-5-5")).toBe("anthropic");
   });
 
   it("reads the results out of a Vals page's island props", () => {
