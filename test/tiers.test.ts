@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
-import { buildEntries, type TierEntry, type TiersFile } from "../src/tiers/build.ts";
+import { buildEntries, similarity, type TierEntry, type TiersFile } from "../src/tiers/build.ts";
+import { familyOf } from "../src/tiers/families.ts";
 import {
   fitFactor,
   labKey,
@@ -150,14 +151,19 @@ describe("buildEntries", () => {
         observations.push({
           model,
           effort: "high",
-          bench: `b${b}`,
+          bench: `x:bench-${"abcdefghijkl"[b]}`,
           score: 0.2 + strength * 0.05 + (random() - 0.5) * 0.08,
           cost: (strength + 1) * (b + 1),
         });
     }
     for (const model of ["ancient", "undated"])
       for (let b = 0; b < 12; b++)
-        observations.push({ model, effort: "high", bench: `b${b}`, score: 0.99 });
+        observations.push({
+          model,
+          effort: "high",
+          bench: `x:bench-${"abcdefghijkl"[b]}`,
+          score: 0.99,
+        });
     const { entries, step, maxError } = buildEntries(
       {
         observations,
@@ -188,6 +194,99 @@ describe("buildEntries", () => {
   });
 });
 
+describe("families", () => {
+  it("names one family for a benchmark from several sources and in several versions", () => {
+    for (const bench of [
+      "vals:terminal-bench-4",
+      "tbench:terminal-bench",
+      "benchlm:aaTerminalBench21",
+      "epoch:terminalbench",
+    ])
+      expect(familyOf(bench)).toBe("terminalbench");
+    expect(["benchlm:aaGpqaDiamond", "vals:gpqa", "benchlm:superGpqa"].map(familyOf)).toEqual([
+      "gpqa",
+      "gpqa",
+      "gpqa",
+    ]);
+    expect(familyOf("epoch:deepswe")).not.toBe(familyOf("vals:swebench"));
+    // LiveBench's categories are different tasks, not one benchmark.
+    expect(familyOf("livebench:coding")).not.toBe(familyOf("livebench:long_agentic"));
+    expect(familyOf("benchlm:cursorBench41")).toBe("cursorbench");
+    expect(familyOf("vals:mortgage_tax")).toBe("mortgagetax");
+  });
+
+  it("counts a benchmark published three times as one piece of evidence", () => {
+    // Twelve models of rising strength on eight benchmarks; `fan` is mid-table
+    // on all of them and far ahead on a ninth, which three sources publish.
+    const build = (copies: string[]) => {
+      const observations: Observation[] = [];
+      const released = new Map<string, string>();
+      for (let i = 0; i < 12; i++) {
+        const model = i === 5 ? "fan" : `m${i}`;
+        released.set(model, "2026-06-01");
+        for (let b = 0; b < 8; b++)
+          observations.push({
+            model,
+            effort: "high",
+            bench: `x:bench-${"abcdefgh"[b]}`,
+            score: 0.2 + i * 0.05 + b * 0.005,
+          });
+        for (const bench of copies)
+          observations.push({
+            model,
+            effort: "high",
+            bench,
+            score: i === 5 ? 0.95 : 0.2 + i * 0.05,
+          });
+      }
+      const { entries } = buildEntries(
+        { observations, released, names: new Map(), labs: new Map() },
+        { since: "2026-01-01", bootstrap: 4, seed: 1, floorShare: 0.2 },
+      );
+      return entries.find((e) => e.model === "fan");
+    };
+    const once = build(["vals:terminal-bench-4"]);
+    const thrice = build(["vals:terminal-bench-4", "tbench:terminal-bench", "epoch:terminalbench"]);
+    expect(once?.benchmarks).toBe(9);
+    expect(thrice?.benchmarks).toBe(9);
+    expect(thrice?.ability).toBeCloseTo(once?.ability ?? 0, 2);
+  });
+
+  it("prices a passed task, on the coding benchmarks, beside a task", () => {
+    const observations: Observation[] = [];
+    const released = new Map<string, string>();
+    for (let i = 0; i < 8; i++) {
+      const model = `m${i}`;
+      released.set(model, "2026-06-01");
+      // Every model costs the same per task; the stronger pass more of them.
+      for (const bench of ["x:deepswe", "x:cursorbench", "x:frontierswe", "x:srebench"])
+        observations.push({ model, effort: "high", bench, score: 0.1 + i * 0.1, cost: 2 });
+    }
+    const { entries } = buildEntries(
+      { observations, released, names: new Map(), labs: new Map() },
+      { since: "2026-01-01", bootstrap: 4, seed: 1, floorShare: 0.2 },
+    );
+    const of = (model: string) => entries.find((e) => e.model === model);
+    expect(of("m0")?.cost).toBeCloseTo(of("m7")?.cost ?? 0, 3);
+    expect(of("m0")?.successCost ?? 0).toBeGreaterThan(4 * (of("m7")?.successCost ?? 9));
+  });
+
+  it("measures how alike two models are in what their ability leaves over", () => {
+    const families = Array.from({ length: 16 }, (_, i) => `f${"abcdefghijklmnop"[i]}`);
+    const row = (sign: (i: number) => number) =>
+      new Map(families.map((family, i) => [family, sign(i) * (0.2 + (i % 3) * 0.1)]));
+    const table: Table = new Map([
+      ["twin-a|high", row((i) => (i % 2 ? 1 : -1))],
+      ["twin-b|unknown", row((i) => (i % 2 ? 1 : -1))],
+      ["opposite|unknown", row((i) => (i % 2 ? -1 : 1))],
+      ["thin|unknown", new Map(families.slice(0, 6).map((family) => [family, 0.3]))],
+    ]);
+    const { models, rows } = similarity(table);
+    expect(models).toEqual(["opposite", "twin-a", "twin-b"]);
+    expect(rows).toEqual([[], [-1], [-1, 1]]);
+  });
+});
+
 describe("select", () => {
   const entry = (
     model: string,
@@ -203,6 +302,7 @@ describe("select", () => {
     ability,
     error: 0.1,
     cost,
+    successCost: null,
     latency: null,
     coding: null,
     benchmarks: 30,
@@ -230,6 +330,7 @@ describe("select", () => {
       entry("beta-2", "beta", 1.3, 0.5, { effort: "low" }),
       entry("delta-1", "delta", 0.6, 0.01),
     ],
+    similarity: { models: [], rows: [] },
   };
   const shares = (request: Parameters<typeof standings>[1]) =>
     Object.fromEntries(
@@ -296,7 +397,7 @@ describe("select", () => {
   });
 
   it("spaces the levels by one step when the table has no floor", () => {
-    const floorless = { ...file, method: { ...file.method, floor: null } };
+    const floorless: TiersFile = { ...file, method: { ...file.method, floor: null } };
     // Bars 1.4, 1.2, 1.0 either way here: three steps of 0.2 under 1.6.
     const share = Object.fromEntries(
       standings(floorless, { level: 3, random: seeded(5) }, 600).map((s) => [s.model, s.share]),
@@ -337,11 +438,11 @@ describe("select", () => {
     const four = select(file, { level: 2, count: 4, random });
     expect(four.picks).toHaveLength(4);
     expect(new Set(four.picks.map((e) => e.model)).size).toBe(4);
-    expect(four).toMatchObject({ short: 0, labRepeated: true, avoidIgnored: false });
+    expect(four).toMatchObject({ short: 0, alikeRepeated: true, avoidIgnored: false });
     expect(select(file, { level: 2, count: 9, random })).toMatchObject({ short: 5 });
     expect(select(file, { level: 2, count: 3, random })).toMatchObject({
       short: 0,
-      labRepeated: false,
+      alikeRepeated: false,
     });
   });
 
@@ -358,6 +459,46 @@ describe("select", () => {
     expect(only.avoidIgnored).toBe(true);
   });
 
+  it("takes two labs' models that measure alike for one, and never clears a lab's own", () => {
+    // gamma-2 measures like alpha-2 though of another lab; alpha-mini measures
+    // unlike alpha-2 and is still its lab's.
+    const measured: TiersFile = {
+      ...file,
+      similarity: {
+        models: ["alpha-2", "alpha-mini", "beta-2", "gamma-2"],
+        rows: [[], [-0.3], [0, 0], [0.8, 0, 0]],
+      },
+    };
+    const random = seeded(12);
+    const seen = new Set<string>();
+    for (let i = 0; i < 300; i++) {
+      const chosen = select(measured, { level: 2, avoid: ["alpha-2"], random });
+      seen.add(chosen.picks[0]?.model ?? "");
+      expect(chosen.avoidIgnored).toBe(false);
+    }
+    expect([...seen]).toEqual(["beta-2"]);
+    // Two picks are never the alike pair while an unlike model is left.
+    for (let i = 0; i < 100; i++) {
+      const { picks } = select(measured, { level: 2, count: 2, random });
+      expect(picks.map((e) => e.model).sort()).not.toEqual(["alpha-2", "gamma-2"]);
+    }
+  });
+
+  it("weighs by what a passed task costs where that is known", () => {
+    const valued: TiersFile = {
+      ...file,
+      entries: [
+        // Dear per task and cheap per passed one, against the reverse.
+        entry("passes", "a", 1.5, 5, { successCost: 0.2 }),
+        entry("fails", "b", 1.5, 0.2, { successCost: 5 }),
+      ],
+    };
+    const share = Object.fromEntries(
+      standings(valued, { level: "cheap", random: seeded(3) }, 1500).map((s) => [s.model, s.share]),
+    );
+    expect(share["passes"]).toBeGreaterThan(0.9);
+  });
+
   it("counts levels down from the best of what is available", () => {
     const noAlpha = (e: TierEntry) => e.lab !== "alpha" && e.lab !== "beta";
     const share = Object.fromEntries(
@@ -371,7 +512,7 @@ describe("select", () => {
       picks: [],
       short: 2,
       avoidIgnored: false,
-      labRepeated: false,
+      alikeRepeated: false,
     });
   });
 });

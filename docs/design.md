@@ -1904,25 +1904,48 @@ picks from it.
   vendor prefix, `.` and `_` as `-`, no snapshot date). The same key is
   what a model name an agent offers is matched against. `labKey` does the
   same for who made the model.
-- Ability (`fitFactor`): no model takes every benchmark, so raw averages
+- Families (`families.ts`): the sources overlap. Terminal-Bench arrives
+  from four of them and in several versions, fourteen columns in all, and
+  146 of 299 benchmarks were in 42 such groups (2026-12-08). Each
+  benchmark is put on one scale and a unit's value for a family is the
+  mean over the family's benchmarks it took, so a family is one piece of
+  evidence however many places publish it. The leading models keep their
+  order; what moves is small models that did well on one benchmark
+  published many times. LiveBench's categories are different tasks and
+  stay apart.
+- Ability (`fitFactor`): no model takes every family, so raw averages
   compare different tests. One factor is fitted under the table with
-  holes, `logit(score) ≈ loading[bench] × ability[unit] + offset[bench]`,
+  holes, `value ≈ loading[family] × ability[unit] + offset[family]`,
   by alternating least squares; a unit is placed by the units that share
-  benchmarks with it. One factor is enough: fitted on coding-agent
-  benchmarks alone it ranks models the same (rank correlation 0.98 over
-  104 models, 2026-12-08). What a unit does beyond its ability on those
-  benchmarks is kept as `coding`, the mean residual.
+  families with it. One factor is enough for ability: fitted on
+  coding-agent benchmarks alone it ranks models the same (rank
+  correlation 0.98 over 104 models, 2026-12-08). What a unit does beyond
+  its ability on those is kept as `coding`, the mean residual.
+- Efforts are not pooled within a model. A fit with a model's ability
+  plus an offset per effort predicts held-out results no better (0.701
+  against 0.702), and it would force one ladder on labs whose effort
+  levels do not mean the same thing.
 - Error: every ability has a standard error. The fit is run a hundred
   more times on benchmarks drawn with replacement (`--bootstrap`), and
   the spread of a unit's ability over those is how much it depends on
-  which benchmarks were run; to that is added what a unit on few results
+  which families were run; to that is added what a unit on few results
   cannot know, the scatter of one result over the unit's summed loadings.
-  The median error is about 0.16, where neighbouring models at the top
+  The median error is about 0.2, where neighbouring models at the top
   sit 0.01 to 0.08 apart.
 - Cost: log10 dollars per task, fitted the same way with every loading at
-  1, as an offset from each benchmark's mean. It is reported against the
+  1, as an offset from each family's mean. It is reported against the
   median unit (`cost: 0.1` is a tenth). Latency likewise; it follows cost
   only loosely (0.46), so it is its own field.
+- `successCost`: the same over the coding-agent families, of dollars per
+  passed task (cost over pass rate). It differs: frontier models cost
+  several times the median per task and about the median per passed one,
+  and a model with reasoning off the reverse; on those families it ranks
+  units only 0.67 like cost per task does.
+- `similarity`: how alike two models are in what the ability leaves over,
+  the correlation of their residuals across the families both took.
+  Models of one lab average 0.26 and of two labs about zero, which is the
+  evidence that a different lab means different behaviour; some pairs
+  across labs are alike all the same.
 - The floor (`method.floor`, `floorAbility`): the ability under which a
   model is not worth running as a coding agent. It is read from the long
   agentic benchmarks the best models do not yet saturate (Terminal-Bench
@@ -1931,10 +1954,10 @@ picks from it.
   is 15% of the best model's (`--floor-share`). The solved benchmarks
   cannot show it: on SWE-bench Verified a model two errors under the
   floor still passes most tasks. The share is a judgement, set against
-  experience: on 2026-12-08 it put the floor at 0.23, with
-  `claude-opus-4-6`, `claude-sonnet-4-6` and `glm-5-2` over it (still
-  useful) and `gpt-5-2`, `claude-opus-4-5`, `kimi-k2-6` and
-  `gemini-3-flash` under it (not worth running now).
+  experience of which models are still worth running. It cannot be set
+  finely: the models near it rest on few families and sit within one
+  error of each other (on 2026-12-10 `claude-opus-4-6` at 0.29 ± 0.22 and
+  `gpt-5-2` at 0.36 ± 0.23, the first still useful and the second not).
 - Models released in the eighteen months before the build are fitted
   (`--since`). A model no source dates is left out.
 
@@ -1976,10 +1999,11 @@ at the pick.
   results) and the highest draw wins. On 2026-12-08 that picked
   `gpt-6-2-astra` 40% of the time, `claude-fable-5-2` 32%,
   `gemini-4-neon` 17%, and `gpt-6-2-sol` and `gemini-4-carbon` 4% each.
-- At the levels under it each model stands with its cheapest entry that cleared
-  the bar, and the pick among models is weighted by `cost ** -costPull`
-  (1 by default; 0 picks evenly). An entry no benchmark priced takes its
-  model's dearest known price.
+- At the levels under it each model stands with its cheapest entry that
+  cleared the bar, and the pick among models is weighted by `cost **
+  -costPull` (1 by default; 0 picks evenly). The cost is `successCost`
+  where there is one, else `cost`; an entry no benchmark priced takes
+  its model's dearest known price.
 - `fast`: among the models that clear the bar, prefer the quicker: the
   weight is also `latency ** -2`. Cost still weighs, because speed is
   sold: a fast mode at six times the price for under twice the speed
@@ -1987,14 +2011,17 @@ at the pick.
   Latency is seconds per task as the benchmarks ran it, so it is the
   speed of a model at a provider's ordinary service, not of a paid mode,
   which no benchmark lists under its own name.
-- `count`: several picks, each of a different lab while labs last: a
-  review by a second model is worth less from the first one's sibling.
-  `avoid`: models whose labs are passed over ("not the one that wrote
-  this"), unless no other lab is left.
+- `count`: several picks, each unlike the ones before it while such
+  models last: a review by a second model is worth less from the first
+  one's kin. `avoid`: models to pick unlike ("not the one that wrote
+  this"). Two models are alike when they are of one lab, or measure 0.5
+  or more in `similarity`; among the rest the less alike are the
+  likelier.
 - The result says where it could not do as asked: `short` (fewer models
-  at the level than `count`), `labRepeated` (the labs ran out first) and
-  `avoidIgnored` (only labs to avoid were left). A caller that needs a
-  different lab checks, since passing over one is a preference.
+  at the level than `count`), `alikeRepeated` (the unlike models ran out
+  first) and `avoidIgnored` (only models like one to avoid were left). A
+  caller that needs a different model checks, since unlike is a
+  preference.
 - `available`: which entries can be run here. The level counts down from
   the best of those, so `frontier` on a machine with two agents is the
   better of the two.

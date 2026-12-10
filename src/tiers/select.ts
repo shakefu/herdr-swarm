@@ -35,9 +35,9 @@ export function parseLevel(level: number | string): number | null {
 export interface Request {
   /** A number or a name from `LEVELS`. */
   level: number | LevelName;
-  /** How many models, each of a different lab while labs last. Default 1. */
+  /** How many models, each unlike the ones before it while such models last. Default 1. */
   count?: number;
-  /** Model names whose labs are passed over: "not the one that wrote this". */
+  /** Model names to pick unlike: "not the one that wrote this". */
   avoid?: string[];
   /** Which entries can be run here (an agent offers the model, its plan has tokens). Default: all. */
   available?: (entry: TierEntry) => boolean;
@@ -64,10 +64,10 @@ export interface Selection {
   picks: TierEntry[];
   /** How many picks short of `count` it is. */
   short: number;
-  /** true: every model at the level was of a lab to avoid, so those labs were not passed over. */
+  /** true: every model at the level was like one to avoid, so one of those was picked. */
   avoidIgnored: boolean;
-  /** true: the labs ran out before the picks did, so two picks share one. */
-  labRepeated: boolean;
+  /** true: the unlike models ran out before the picks did, so two picks are alike. */
+  alikeRepeated: boolean;
 }
 
 /** The entries a pick is made from: the ones `available` whose ability is sure enough. */
@@ -90,16 +90,50 @@ function solid(own: TierEntry[]): TierEntry {
 }
 
 /**
- * What an entry costs, for weighing. One no benchmark priced takes the
- * dearest price known for its model (a guess on the safe side: an unpriced
- * effort of a dear model is not a bargain), or the median when the model
- * has none.
+ * What an entry costs, for weighing: what a passed task costs where the
+ * coding-agent benchmarks priced it, else what a task costs. One no
+ * benchmark priced takes the dearest price known for its model (a guess on
+ * the safe side: an unpriced effort of a dear model is not a bargain), or
+ * the median when the model has none.
  */
 function pricer(file: TiersFile): (entry: TierEntry) => number {
+  const own = (e: TierEntry): number | null => e.successCost ?? e.cost;
   const dearest = new Map<string, number>();
-  for (const e of file.entries)
-    if (e.cost !== null) dearest.set(e.model, Math.max(dearest.get(e.model) ?? 0, e.cost));
-  return (entry) => entry.cost ?? dearest.get(entry.model) ?? 1;
+  for (const e of file.entries) {
+    const price = own(e);
+    if (price !== null) dearest.set(e.model, Math.max(dearest.get(e.model) ?? 0, price));
+  }
+  return (entry) => own(entry) ?? dearest.get(entry.model) ?? 1;
+}
+
+/** At or over this two models count as alike: about where a lab's own two flagships sit. */
+const ALIKE = 0.5;
+
+/**
+ * How alike two models are. Two of one lab are alike whatever they
+ * measure: a pair's measured likeness rests on a few dozen results and is
+ * too unsure to clear a model of being its sibling's kin. Across labs the
+ * measure in `file.similarity` decides, so two labs' models that behave
+ * as one are not taken for variety; a pair it does not cover counts as
+ * unlike, which is what such pairs average to.
+ */
+function likeness(
+  file: TiersFile,
+): (a: TierEntry, b: { model: string; lab: string | null }) => number {
+  const index = new Map(file.similarity.models.map((model, i) => [model, i]));
+  return (a, b) => {
+    if (a.model === b.model) return 1;
+    const i = index.get(a.model);
+    const j = index.get(b.model);
+    const measured =
+      i === undefined || j === undefined
+        ? null
+        : i > j
+          ? file.similarity.rows[i]?.[j]
+          : file.similarity.rows[j]?.[i];
+    const kin = a.lab !== null && a.lab === b.lab;
+    return kin ? Math.max(measured ?? ALIKE, ALIKE) : (measured ?? 0);
+  };
 }
 
 /** The time an entry takes, for weighing: its own, or its model's slowest known, or the median. */
@@ -129,7 +163,7 @@ export function select(file: TiersFile, request: Request): Selection {
   const random = request.random ?? Math.random;
   const wanted = request.count ?? 1;
   const level = parseLevel(request.level);
-  const none = { picks: [], short: wanted, avoidIgnored: false, labRepeated: false };
+  const none = { picks: [], short: wanted, avoidIgnored: false, alikeRepeated: false };
   if (level === null) throw new Error(`level: ${LEVELS.join(", ")} or 0..${LEVELS.length - 1}`);
   const costOf = pricer(file);
   const timeOf = timer(file);
@@ -167,25 +201,39 @@ export function select(file: TiersFile, request: Request): Selection {
     const cheapest = standing.reduce((a, b) => (burden(b) < burden(a) ? b : a));
     byModel.set(model, { entry: cheapest, draw: drawOf(cheapest) });
   }
+  const like = likeness(file);
   const avoided = new Set((request.avoid ?? []).map(modelKey));
-  const avoidedLabs = new Set(
-    file.entries.flatMap((e) => (avoided.has(e.model) && e.lab ? [e.lab] : [])),
-  );
+  // A model to avoid that the table does not list still has no lab to go by.
+  const references: Array<{ model: string; lab: string | null }> = [...avoided].map((model) => ({
+    model,
+    lab: file.entries.find((e) => e.model === model)?.lab ?? null,
+  }));
+  /** How like the closest of `others` an entry is: under `ALIKE` it brings something different. */
+  const closest = (entry: TierEntry, others: typeof references): number =>
+    others.reduce((most, other) => Math.max(most, like(entry, other)), -1);
   let pool = [...byModel.values()].filter((c) => !avoided.has(c.entry.model));
-  // Passing over a lab is a preference: with no other lab left, its other models will do.
-  const others = pool.filter((c) => !c.entry.lab || !avoidedLabs.has(c.entry.lab));
-  const avoidIgnored = pool.length > 0 && others.length === 0;
-  if (others.length) pool = others;
   const picks: TierEntry[] = [];
-  let labRepeated = false;
+  let avoidIgnored = false;
+  let alikeRepeated = false;
   while (picks.length < wanted && pool.length) {
-    const taken = new Set(picks.flatMap((p) => (p.lab ? [p.lab] : [])));
-    const fresh = pool.filter((c) => !c.entry.lab || !taken.has(c.entry.lab));
-    if (!fresh.length) labRepeated = true;
-    const from = fresh.length ? fresh : pool;
+    // Unlike what to avoid and what is picked, while such models last; then unlike the picks; then any.
+    const all = [...references, ...picks];
+    const fresh = pool.filter((c) => closest(c.entry, all) < ALIKE);
+    const unpicked = pool.filter((c) => closest(c.entry, picks) < ALIKE);
+    const from = fresh.length ? fresh : unpicked.length ? unpicked : pool;
+    if (
+      !fresh.length &&
+      references.length &&
+      from.some((c) => closest(c.entry, references) >= ALIKE)
+    )
+      avoidIgnored = true;
+    if (!fresh.length && !unpicked.length && picks.length) alikeRepeated = true;
+    // Among those, the less like the others a model is the more it is worth: half as likely at 0.3 as at -0.4.
+    const variety = (c: { entry: TierEntry }): number =>
+      all.length ? ((1 - Math.min(closest(c.entry, all), 0.99)) / 2) ** 2 : 1;
     let chosen = from[0];
     if (level > 0) {
-      const weights = from.map((c) => 1 / burden(c.entry));
+      const weights = from.map((c) => variety(c) / burden(c.entry));
       let at = random() * weights.reduce((a, b) => a + b, 0);
       chosen = from.find((_, i) => (at -= weights[i] ?? 0) < 0) ?? from.at(-1);
     } else chosen = from.reduce((a, b) => (b.draw > a.draw ? b : a));
@@ -193,7 +241,7 @@ export function select(file: TiersFile, request: Request): Selection {
     picks.push(chosen.entry);
     pool = pool.filter((c) => c !== chosen);
   }
-  return { picks, short: wanted - picks.length, avoidIgnored, labRepeated };
+  return { picks, short: wanted - picks.length, avoidIgnored, alikeRepeated };
 }
 
 /** What a level holds, for a caller that wants to see before it picks. */

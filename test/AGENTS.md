@@ -99,7 +99,8 @@
   `gsd-tools.cjs` in the sandbox home, `inputBoxArgv` as the member.
 - `stdin`, `state`, `osc`, `registry`, `ctl`, `handlers`, `util`: unit suites.
 - `tiers.test.ts`: `src/tiers`: model and lab keys, the factor fit on
-  tables with holes, errors wider on fewer results, picks by level on a
+  tables with holes, errors wider on fewer results, benchmark families, cost per passed
+  task, similarity, picks by level on a
   hand-made table with a seeded stream, and the five parsers on inline
   samples. No network.
 - `paths.test.ts`: `ensureNodeOnPath` against shell scripts named `node`

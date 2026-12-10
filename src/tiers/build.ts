@@ -9,6 +9,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { parseArgs } from "node:util";
 
+import { CODING_FAMILIES, familyOf } from "./families.ts";
 import { fitFactor, logit, median, seeded, unitKey, type Observation, type Table } from "./fit.ts";
 import { fetchSources, loadSources, SOURCES, type Loaded, type SourceInfo } from "./sources.ts";
 
@@ -34,11 +35,17 @@ export interface TierEntry {
   error: number | null;
   /** Cost per task against the median unit (0.1 is a tenth); null when under two benchmarks priced it. */
   cost: number | null;
+  /**
+   * Cost per passed task on the coding-agent benchmarks, against the median
+   * unit: a cheap model that fails four times in five is not cheap. null
+   * when under two of those benchmarks priced it.
+   */
+  successCost: number | null;
   /** Seconds per task against the median unit; null when under three benchmarks timed it. */
   latency: number | null;
   /** How far its coding-agent results sit above (+) or below (−) its ability; null under two such results. */
   coding: number | null;
-  /** How many benchmarks the ability rests on. */
+  /** How many benchmark families the ability rests on. */
   benchmarks: number;
   released: string | null;
 }
@@ -66,11 +73,16 @@ export interface TiersFile {
   };
   /** Best ability first. */
   entries: TierEntry[];
+  /**
+   * How alike two models are beyond their ability: the correlation of what
+   * each does above and below its ability, over the families both took.
+   * `rows[i][j]` is `models[i]` against `models[j]` for `j < i`; null where
+   * they share too few. Models of one lab average 0.26 and of two labs
+   * about zero (2026-12-08), and it is finer than the lab: two labs' models
+   * can be alike, and a lab's small model need not be like its large one.
+   */
+  similarity: { models: string[]; rows: Array<Array<number | null>> };
 }
-
-/** The benchmarks where an agent works in a repository or a terminal. */
-const CODING =
-  /^(epoch:(terminalbench|deepswe|cursorbench|frontierswe|swe_bench_verified|mirrorcode|gso)|vals:(terminal-bench|swebench|programbench|code-migration|vibe-code|srebench|skillsbench)|tbench:|livebench:(coding|long_agentic)|benchlm:(swe|terminalBench|deepSwe|cursorBench|frontierSwe|frontierCode|programBench))/;
 
 /**
  * The benchmarks the floor is read from: long tasks in a terminal or a
@@ -134,19 +146,49 @@ export interface BuildOptions {
   floorShare: number;
 }
 
-function table(
-  observations: Observation[],
-  pick: (o: Observation) => number | undefined,
-  rename: (bench: string) => string[] = (bench) => [bench],
-): Table {
+function table(observations: Observation[], pick: (o: Observation) => number | undefined): Table {
   const out: Table = new Map();
   for (const o of observations) {
     const value = pick(o);
     if (value === undefined) continue;
     const unit = unitKey(o.model, o.effort);
     const row = out.get(unit) ?? new Map<string, number>();
-    for (const bench of rename(o.bench)) row.set(bench, value);
+    row.set(o.bench, value);
     out.set(unit, row);
+  }
+  return out;
+}
+
+/**
+ * `table` with one column per family in place of one per benchmark. Each
+ * benchmark is first put on one scale (less its mean; over its deviation
+ * when `scaled`), since two versions of a benchmark differ in how hard
+ * they are; a unit's value for a family is then the mean over the family's
+ * benchmarks it took. A benchmark under `minUnits` units is left out, as
+ * it would be from the fit.
+ */
+function byFamily(source: Table, scaled: boolean, minUnits: number): Table {
+  const columns = new Map<string, number[]>();
+  for (const row of source.values())
+    for (const [bench, value] of row) columns.set(bench, [...(columns.get(bench) ?? []), value]);
+  const scale = new Map<string, [number, number]>();
+  for (const [bench, values] of columns) {
+    if (values.length < minUnits) continue;
+    const mean = values.reduce((a, b) => a + b, 0) / values.length;
+    const spread = Math.sqrt(values.reduce((a, b) => a + (b - mean) ** 2, 0) / values.length);
+    scale.set(bench, [mean, scaled ? spread || 1 : 1]);
+  }
+  const out: Table = new Map();
+  for (const [unit, row] of source) {
+    const sums = new Map<string, [number, number]>();
+    for (const [bench, value] of row) {
+      const [mean, spread] = scale.get(bench) ?? [0, 0];
+      if (!spread) continue;
+      const [total, count] = sums.get(familyOf(bench)) ?? [0, 0];
+      sums.set(familyOf(bench), [total + (value - mean) / spread, count + 1]);
+    }
+    if (sums.size)
+      out.set(unit, new Map([...sums].map(([family, [total, count]]) => [family, total / count])));
   }
   return out;
 }
@@ -154,30 +196,28 @@ function table(
 const ABILITY = { minUnits: 8, minBenches: 4, scaled: true };
 
 /**
- * The spread of each unit's ability over `rounds` fits, each on as many
- * benchmarks as there are, drawn with replacement: how much the answer
+ * The spread of each unit's ability over `opts.bootstrap` fits, each on as
+ * many families as there are, drawn with replacement: how much the answer
  * depends on which benchmarks happened to be run. A unit that drops out of
- * a round (too few of its benchmarks drawn) has no value for that round.
+ * a round (too few of its families drawn) has no value for that round.
  */
-function errors(observations: Observation[], opts: BuildOptions): Map<string, number> {
-  const benches = [...new Set(observations.map((o) => o.bench))].sort();
+function errors(families: Table, opts: BuildOptions): Map<string, number> {
+  const names = [...new Set([...families.values()].flatMap((row) => [...row.keys()]))].sort();
   const random = seeded(opts.seed);
   const draws = new Map<string, number[]>();
   for (let round = 0; round < opts.bootstrap; round++) {
-    const copies = new Map<string, string[]>();
-    benches.forEach((_, i) => {
-      const bench = benches[Math.floor(random() * benches.length)] ?? "";
-      copies.set(bench, [...(copies.get(bench) ?? []), `${bench}#${i}`]);
-    });
-    const fit = fitFactor(
-      table(
-        observations,
-        (o) => logit(o.score),
-        (bench) => copies.get(bench) ?? [],
-      ),
-      ABILITY,
-    );
-    for (const [unit, value] of fit.score) draws.set(unit, [...(draws.get(unit) ?? []), value]);
+    const drawn = names.map(() => names[Math.floor(random() * names.length)] ?? "");
+    const resampled: Table = new Map();
+    for (const [unit, row] of families) {
+      const copy = new Map<string, number>();
+      drawn.forEach((family, i) => {
+        const value = row.get(family);
+        if (value !== undefined) copy.set(`${family}#${i}`, value);
+      });
+      if (copy.size) resampled.set(unit, copy);
+    }
+    for (const [unit, value] of fitFactor(resampled, ABILITY).score)
+      draws.set(unit, [...(draws.get(unit) ?? []), value]);
   }
   const out = new Map<string, number>();
   for (const [unit, values] of draws) {
@@ -188,28 +228,79 @@ function errors(observations: Observation[], opts: BuildOptions): Map<string, nu
   return out;
 }
 
+/**
+ * How alike each pair of models is in what the ability does not explain.
+ * A model stands with its unit on the most families, and needs fifteen; a
+ * pair needs ten in common.
+ */
+export function similarity(residual: Table): TiersFile["similarity"] {
+  const widest = new Map<string, string>();
+  for (const [unit, row] of residual) {
+    const model = unit.slice(0, unit.indexOf("|"));
+    if (row.size >= 15 && row.size > (residual.get(widest.get(model) ?? "")?.size ?? 0))
+      widest.set(model, unit);
+  }
+  const models = [...widest.keys()].sort();
+  const rows = models.map((model, i) => {
+    const mine = residual.get(widest.get(model) ?? "") ?? new Map<string, number>();
+    return models.slice(0, i).map((other) => {
+      const theirs = residual.get(widest.get(other) ?? "") ?? new Map<string, number>();
+      const shared = [...mine.keys()].filter((family) => theirs.has(family));
+      if (shared.length < 10) return null;
+      const xs = shared.map((family) => mine.get(family) ?? 0);
+      const ys = shared.map((family) => theirs.get(family) ?? 0);
+      const mx = xs.reduce((a, b) => a + b, 0) / xs.length;
+      const my = ys.reduce((a, b) => a + b, 0) / ys.length;
+      const cross = xs.reduce((a, x, k) => a + (x - mx) * ((ys[k] ?? 0) - my), 0);
+      const spread = Math.sqrt(
+        xs.reduce((a, x) => a + (x - mx) ** 2, 0) * ys.reduce((a, y) => a + (y - my) ** 2, 0),
+      );
+      return spread ? round(cross / spread, 2) : null;
+    });
+  });
+  return { models, rows };
+}
+
 /** Ability, its error and cost for every unit released since `opts.since`. */
 export function buildEntries(
   loaded: Pick<Loaded, "observations" | "released" | "names" | "labs">,
   opts: BuildOptions,
-): { entries: TierEntry[]; step: number; maxError: number; floor: number | null } {
+): {
+  entries: TierEntry[];
+  step: number;
+  maxError: number;
+  floor: number | null;
+  similarity: TiersFile["similarity"];
+} {
   const { released, names, labs } = loaded;
   // A model no source dates cannot be told from an old one, so it is left out.
   const recent = loaded.observations.filter((o) => (released.get(o.model) ?? "") >= opts.since);
-  const ability = fitFactor(
+  const scores = byFamily(
     table(recent, (o) => logit(o.score)),
-    ABILITY,
+    true,
+    ABILITY.minUnits,
   );
+  const ability = fitFactor(scores, ABILITY);
   const offsets = { minUnits: 6, scaled: false };
+  const priced = (pick: (o: Observation) => number | undefined, from = recent): Table =>
+    byFamily(table(from, pick), false, offsets.minUnits);
   const cost = fitFactor(
-    table(recent, (o) => (o.cost ? Math.log10(o.cost) : undefined)),
+    priced((o) => (o.cost ? Math.log10(o.cost) : undefined)),
+    { ...offsets, minBenches: 2 },
+  );
+  // What a passed task costs. A score of zero would make it infinite; 2% is the least it counts as.
+  const successCost = fitFactor(
+    priced(
+      (o) => (o.cost ? Math.log10(o.cost / Math.max(o.score, 0.02)) : undefined),
+      recent.filter((o) => CODING_FAMILIES.has(familyOf(o.bench))),
+    ),
     { ...offsets, minBenches: 2 },
   );
   const latency = fitFactor(
-    table(recent, (o) => (o.latency ? Math.log10(o.latency) : undefined)),
+    priced((o) => (o.latency ? Math.log10(o.latency) : undefined)),
     { ...offsets, minBenches: 3 },
   );
-  const spread = errors(recent, opts);
+  const spread = errors(scores, opts);
   const units = [...ability.score.keys()];
   // What one result scatters around its unit's ability, over every result there is.
   const misses = [...ability.residual.values()].flatMap((row) => [...row.values()]);
@@ -232,6 +323,7 @@ export function buildEntries(
   const against = (fit: typeof cost): number =>
     median(units.flatMap((u) => (fit.score.has(u) ? [fit.score.get(u) ?? 0] : [])));
   const costMedian = against(cost);
+  const successMedian = against(successCost);
   const latencyMedian = against(latency);
   const entries = units.map((unit): TierEntry => {
     const [model = "", effort = "unknown"] = unit.split("|");
@@ -239,8 +331,13 @@ export function buildEntries(
     const logLatency = latency.score.has(unit)
       ? (latency.score.get(unit) ?? 0) - latencyMedian
       : null;
+    const logSuccess = successCost.score.has(unit)
+      ? (successCost.score.get(unit) ?? 0) - successMedian
+      : null;
     const residual = ability.residual.get(unit) ?? new Map<string, number>();
-    const coding = [...residual].filter(([bench]) => CODING.test(bench)).map(([, r]) => r);
+    const coding = [...residual]
+      .filter(([family]) => CODING_FAMILIES.has(family))
+      .map(([, r]) => r);
     return {
       model,
       name: names.get(model) ?? model,
@@ -249,6 +346,7 @@ export function buildEntries(
       ability: round(ability.score.get(unit) ?? 0),
       error: ((e) => (e === null ? null : round(e)))(errorOf(unit)),
       cost: logCost === null ? null : round(10 ** logCost),
+      successCost: logSuccess === null ? null : round(10 ** logSuccess),
       latency: logLatency === null ? null : round(10 ** logLatency),
       coding:
         coding.length >= 2 ? round(coding.reduce((a, b) => a + b, 0) / coding.length, 2) : null,
@@ -270,7 +368,13 @@ export function buildEntries(
       { held: -Infinity, at: 0 },
     ).at;
   const floor = floorAbility(recent, ability.score, leader, opts.floorShare);
-  return { entries, step: maxError, maxError, floor: floor === null ? null : round(floor) };
+  return {
+    entries,
+    step: maxError,
+    maxError,
+    floor: floor === null ? null : round(floor),
+    similarity: similarity(ability.residual),
+  };
 }
 
 async function main(): Promise<void> {
@@ -304,7 +408,7 @@ async function main(): Promise<void> {
     throw new Error(
       `only ${built.entries.length} entries from ${JSON.stringify(loaded.files)}: a source changed shape`,
     );
-  const file: TiersFile = {
+  const head = {
     generated: now.toISOString().slice(0, 10),
     sources: Object.entries(SOURCES).map(([id, info]) => ({
       ...info,
@@ -318,10 +422,17 @@ async function main(): Promise<void> {
       step: built.step,
       maxError: built.maxError,
     },
-    entries: built.entries,
-  };
+  } satisfies Omit<TiersFile, "entries" | "similarity">;
+  // One entry and one row of the similarity to a line: a rebuild then reads as a diff.
+  const lines = (items: unknown[]): string =>
+    items.map((item) => `  ${JSON.stringify(item)}`).join(",\n");
   mkdirSync(path.dirname(values.out), { recursive: true });
-  writeFileSync(values.out, `${JSON.stringify(file, null, 1)}\n`);
+  writeFileSync(
+    values.out,
+    `${JSON.stringify(head, null, 1).slice(0, -2)},\n "entries": [\n${lines(built.entries)}\n ],\n` +
+      ` "similarity": {\n  "models": ${JSON.stringify(built.similarity.models)},\n` +
+      `  "rows": [\n${lines(built.similarity.rows)}\n  ]\n }\n}\n`,
+  );
   const steady = built.entries.filter((e) => e.error !== null && e.error <= built.maxError);
   console.log(
     `${values.out}: ${built.entries.length} entries since ${since} (${steady.length} within the error limit), ` +
