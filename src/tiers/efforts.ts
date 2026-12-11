@@ -143,3 +143,17 @@ export function pinEffort(observation: Observation): Observation {
  * models that are in the table themselves.
  */
 export const NOT_MODELS = new Set(["sakana-fugu", "sakana-fugu-ultra"]);
+
+/**
+ * Models nobody here can run, by `modelKey`: kept out of the table so that
+ * none can be picked, or lead it. Limited to vetted organisations (Claude
+ * Mythos, the GPT Cyber models), or a build its lab tested and did not
+ * ship. `loadSources` adds the models Epoch marks "Unreleased" or "Limited
+ * access".
+ */
+const UNRUNNABLE = [/^claude-mythos\b/, /-cyber$/, /-pre-release$/, /-internal$/];
+
+/** Whether `model` is one of those, or not a model at all. */
+export function unrunnable(model: string): boolean {
+  return NOT_MODELS.has(model) || UNRUNNABLE.some((pattern) => pattern.test(model));
+}

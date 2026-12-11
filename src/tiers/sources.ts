@@ -8,7 +8,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
-import { NOT_MODELS, pinEffort } from "./efforts.ts";
+import { pinEffort, unrunnable } from "./efforts.ts";
 import { EFFORTS, labKey, modelKey, splitEffort, type Observation } from "./fit.ts";
 
 export interface SourceInfo {
@@ -349,17 +349,40 @@ const COST = [
 ];
 
 /**
+ * The model an Epoch version is: Epoch's own group for it where the
+ * version's name is that group's with something added
+ * (`gpt-5.5-pre-release` is GPT-5.5, `claude-opus-4-5-20251101-16k` is
+ * Claude Opus 4.5 at a thinking budget, `…-fallback` a run with one), else
+ * the version's own name. A group spelt another way than the id ("Qwen
+ * 3.8 Max" for `qwen3.8-max`) is not taken: the id is what the other
+ * sources' names agree with.
+ */
+export function epochModel(id: string, group: string | undefined): string {
+  const own = modelKey(id);
+  const grouped = modelKey(group ?? "");
+  return grouped && own.startsWith(`${grouped}-`) ? grouped : own;
+}
+
+/**
  * One Epoch benchmark file. Its `Model version` is `<model>_<effort>`. The
  * score is in `column` (what Epoch's `benchmark_metadata.csv` names as the
  * file's headline: GPQA Diamond, SWE-bench Verified and FrontierMath keep
  * it under "Best score (across scorers)"), else in the first of `SCORE`
- * the file has. A
+ * the file has. `groups` is Epoch's `model_metadata.csv`, version to
+ * model: several versions of one model at one effort (thinking budgets, a
+ * run with a fallback) are then one unit, the best of them, as harnesses
+ * are. A
  * file is used when it has such a column and every value is a
  * share (0..1) or a percentage (0..100): a rating or a time horizon has no
  * logit. Of several rows for one model and effort (one per agent harness),
  * the best counts, with that row's cost.
  */
-export function parseEpoch(bench: string, text: string, column?: string): Loaded {
+export function parseEpoch(
+  bench: string,
+  text: string,
+  column?: string,
+  groups?: ReadonlyMap<string, string>,
+): Loaded {
   const loaded: Loaded = {
     observations: [],
     released: new Map(),
@@ -381,8 +404,10 @@ export function parseEpoch(bench: string, text: string, column?: string): Loaded
     const version = r["Model version"];
     const score = number(r[scoreColumn]);
     if (!version || score === null) continue;
-    const { name, effort } = splitEffort(version);
-    const model = modelKey(name);
+    const { name: id, effort } = splitEffort(version);
+    const group = groups?.get(version);
+    const model = epochModel(id, group);
+    const name = group !== undefined && model === modelKey(group) ? group : id;
     if (r["Release date"]) loaded.released.set(model, r["Release date"]);
     if (!loaded.names.has(model)) loaded.names.set(model, name);
     if (r["Organization"]) loaded.labs.set(model, labKey(r["Organization"]));
@@ -1065,7 +1090,9 @@ export function loadSources(cache: string): Loaded & { files: Record<string, num
     files[source] = (files[source] ?? 0) + count;
     // An unstated effort is given the level the source ran at, where it says how it runs models.
     all.observations.push(
-      ...part.observations.filter((o) => !NOT_MODELS.has(o.model)).map(pinEffort),
+      ...part.observations
+        .filter((o) => !unrunnable(o.model) && !closed.has(o.model))
+        .map(pinEffort),
     );
     for (const [k, v] of part.released) all.released.set(k, v);
     for (const [k, v] of part.names) if (!all.names.has(k)) all.names.set(k, v);
@@ -1078,6 +1105,19 @@ export function loadSources(cache: string): Loaded & { files: Record<string, num
   if (existsSync(described))
     for (const r of parseCsv(readFileSync(described, "utf8")))
       if (r["source_file"] && r["score_column"]) headline.set(r["source_file"], r["score_column"]);
+  // And which model each version is, when it came out, and whether anyone outside can run it.
+  const groups = new Map<string, string>();
+  const closed = new Set<string>();
+  const dated = new Map<string, string>();
+  const metadata = path.join(epoch, "model_metadata.csv");
+  if (existsSync(metadata))
+    for (const r of parseCsv(readFileSync(metadata, "utf8"))) {
+      const version = r["model_version"] ?? "";
+      if (r["model_group"]) groups.set(version, r["model_group"]);
+      const model = epochModel(splitEffort(version).name, r["model_group"]);
+      if (/^(unreleased|limited access)$/i.test(r["accessibility"] ?? "")) closed.add(model);
+      if (r["date"] && !dated.has(model)) dated.set(model, r["date"]);
+    }
   for (const file of existsSync(epoch) ? readdirSync(epoch).sort() : []) {
     if (!file.endsWith(".csv")) continue;
     const bench = file.slice(0, -4).replace(/_external$/, "");
@@ -1086,16 +1126,12 @@ export function loadSources(cache: string): Loaded & { files: Record<string, num
         `epoch:${bench}`,
         readFileSync(path.join(epoch, file), "utf8"),
         headline.get(file),
+        groups,
       ),
       "epoch",
     );
   }
-  const metadata = path.join(epoch, "model_metadata.csv");
-  if (existsSync(metadata))
-    for (const r of parseCsv(readFileSync(metadata, "utf8"))) {
-      const model = modelKey(splitEffort(r["model_version"] ?? "").name);
-      if (r["date"] && !all.released.has(model)) all.released.set(model, r["date"]);
-    }
+  for (const [model, date] of dated) if (!all.released.has(model)) all.released.set(model, date);
   const tbench = path.join(cache, "tbench", "leaderboard.html");
   if (existsSync(tbench)) merge(parseTbench(readFileSync(tbench, "utf8")), "tbench");
   const livebench = path.join(cache, "livebench");

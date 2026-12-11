@@ -12,7 +12,7 @@ import {
   type TierEntry,
   type TiersFile,
 } from "../src/tiers/build.ts";
-import { DEFAULTS, NOT_MODELS, pinEffort } from "../src/tiers/efforts.ts";
+import { DEFAULTS, pinEffort, unrunnable } from "../src/tiers/efforts.ts";
 import { familyOf } from "../src/tiers/families.ts";
 import {
   fitFactor,
@@ -28,6 +28,7 @@ import {
 import { LEVELS, levelsOf, parseLevel, select, standings } from "../src/tiers/select.ts";
 import {
   nameEffort,
+  epochModel,
   loadSources,
   parseArena,
   parseBenchlm,
@@ -656,6 +657,25 @@ describe("sources", () => {
       [],
     );
     expect(parseEpoch("none", "Model version,Minutes\na_high,5").observations).toEqual([]);
+    // Epoch says which model a version is; taken where the version is that name with more on it.
+    expect(epochModel("gpt-5.5-pre-release", "GPT-5.5")).toBe("gpt-5-5");
+    expect(epochModel("claude-opus-4-5-20251101-16k", "Claude Opus 4.5")).toBe("claude-opus-4-5");
+    expect(epochModel("qwen3.8-max", "Qwen 3.8 Max")).toBe("qwen3-8-max");
+    expect(epochModel("mistral-medium-2604", "Mistral Medium 3.5")).toBe("mistral-medium-2604");
+    expect(epochModel("gpt-6-astra", undefined)).toBe("gpt-6-astra");
+    const budgets =
+      "Model version,Score\nopus-4-5-x-16k,40\nopus-4-5-x-32k,55\nopus-4-5-x-pre_high,70";
+    const groups = new Map([
+      ["opus-4-5-x-16k", "Opus 4.5 X"],
+      ["opus-4-5-x-32k", "Opus 4.5 X"],
+      ["opus-4-5-x-pre_high", "Opus 4.5 X"],
+    ]);
+    // Two thinking budgets of one model with no effort named are one unit, the better of them.
+    expect(
+      parseEpoch("b", budgets, undefined, groups).observations.map(
+        (o) => `${o.model}|${o.effort} ${o.score}`,
+      ),
+    ).toEqual(["claude-opus-4-5-x|unknown 0.55", "claude-opus-4-5-x|high 0.7"]);
     // GPQA Diamond's header, and the column Epoch's metadata names where a file has several.
     const gpqa = "Model version,mean_score,Best score (across scorers)\na_high,0.1,0.8";
     expect(parseEpoch("gpqa", gpqa).observations[0]?.score).toBe(0.8);
@@ -1207,7 +1227,16 @@ describe("sources", () => {
     expect(Object.values(DEFAULTS).every((d) => d.api !== "unknown" && d.top !== "unknown")).toBe(
       true,
     );
-    expect(NOT_MODELS.has("sakana-fugu-ultra")).toBe(true);
+    // Not a model, limited to vetted organisations, or never shipped: none is in the table.
+    for (const model of [
+      "sakana-fugu-ultra",
+      "claude-mythos-5-2",
+      "gpt-6-cyber",
+      "gpt-5-5-pre-release",
+    ])
+      expect(unrunnable(model)).toBe(true);
+    for (const model of ["claude-fable-5-2", "gpt-6-2-astra", "cyberagent-calm3"])
+      expect(unrunnable(model)).toBe(false);
   });
 });
 
@@ -1245,11 +1274,15 @@ describe("loadSources", () => {
       put("benchlm/models/alpha.md", page(50));
       put("benchlm/models/beta.md", page(40));
       put("benchlm/models/gamma.md", "# no tables");
+      // Epoch marks who can run a model: one it calls unreleased is in no source's results.
+      put(
+        "epoch/model_metadata.csv",
+        "model_version,model_group,date,accessibility\nbeta,Beta,2026-01-01,Unreleased\n",
+      );
       const loaded = loadSources(cache);
       expect(loaded.observations.map((o) => o.model).sort()).toEqual([
         "alpha",
         "alpha",
-        "beta",
         "one",
         "two",
       ]);

@@ -1955,9 +1955,16 @@ picks from it.
   a month and two releases. A Claude named without its family ("Opus
   5.5", on Terminal-Bench) is given it. Where a source lists one model,
   effort and benchmark twice (a snapshot beside the plain name), the mean
-  counts (`distinct`), for the fit and the floor alike. Not done: Epoch's
-  `model_group` says `gpt-5.5-pre-release` is GPT-5.5 and folds thinking
-  budgets into their model; its ids are still read as they are. The same key is
+  counts (`distinct`), for the fit and the floor alike. Epoch's
+  `model_metadata.csv` says which model a version is, and it is taken
+  where the version is that model's name with something added
+  (`gpt-5.5-pre-release` is GPT-5.5, `…-20251101-16k` a thinking budget of
+  Claude Opus 4.5), not where it is spelt another way than the id.
+- Models nobody here can run are not in the table (`unrunnable`): what
+  Epoch marks "Unreleased" or "Limited access", Claude Mythos, the GPT
+  Cyber models, a pre-release build. Left in, one took a share of
+  `frontier` in the table's own standings on four results, and could set
+  the bar the levels count down from. The same key is
   what a model name an agent offers is matched against. `labKey` does the
   same for who made the model.
 - Families (`families.ts`): the sources overlap. Terminal-Bench arrives
