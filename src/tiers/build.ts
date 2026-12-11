@@ -10,7 +10,16 @@ import path from "node:path";
 import { parseArgs } from "node:util";
 
 import { CODING_FAMILIES, familyOf } from "./families.ts";
-import { fitFactor, logit, median, seeded, unitKey, type Observation, type Table } from "./fit.ts";
+import {
+  fitFactor,
+  logit,
+  median,
+  modelsPer,
+  seeded,
+  unitKey,
+  type Observation,
+  type Table,
+} from "./fit.ts";
 import { fetchSources, loadSources, SOURCES, type Loaded, type SourceInfo } from "./sources.ts";
 
 /** One (model, effort) in `data/tiers.json`. */
@@ -164,7 +173,7 @@ function table(observations: Observation[], pick: (o: Observation) => number | u
  * benchmark is first put on one scale (less its mean; over its deviation
  * when `scaled`), since two versions of a benchmark differ in how hard
  * they are; a unit's value for a family is then the mean over the family's
- * benchmarks it took. A benchmark under `minUnits` units is left out, as
+ * benchmarks it took. A benchmark under `minUnits` models is left out, as
  * it would be from the fit.
  */
 function byFamily(source: Table, scaled: boolean, minUnits: number): Table {
@@ -172,8 +181,9 @@ function byFamily(source: Table, scaled: boolean, minUnits: number): Table {
   for (const row of source.values())
     for (const [bench, value] of row) columns.set(bench, [...(columns.get(bench) ?? []), value]);
   const scale = new Map<string, [number, number]>();
+  const models = modelsPer(source);
   for (const [bench, values] of columns) {
-    if (values.length < minUnits) continue;
+    if ((models.get(bench) ?? 0) < minUnits) continue;
     const mean = values.reduce((a, b) => a + b, 0) / values.length;
     const spread = Math.sqrt(values.reduce((a, b) => a + (b - mean) ** 2, 0) / values.length);
     scale.set(bench, [mean, scaled ? spread || 1 : 1]);
@@ -199,7 +209,8 @@ const ABILITY = { minUnits: 8, minBenches: 4, scaled: true };
  * The spread of each unit's ability over `opts.bootstrap` fits, each on as
  * many families as there are, drawn with replacement: how much the answer
  * depends on which benchmarks happened to be run. A unit that drops out of
- * a round (too few of its families drawn) has no value for that round.
+ * a round (too few of its families drawn, or one family only) has no value
+ * for that round.
  */
 function errors(families: Table, opts: BuildOptions): Map<string, number> {
   const names = [...new Set([...families.values()].flatMap((row) => [...row.keys()]))].sort();
@@ -214,7 +225,10 @@ function errors(families: Table, opts: BuildOptions): Map<string, number> {
         const value = row.get(family);
         if (value !== undefined) copy.set(`${family}#${i}`, value);
       });
-      if (copy.size) resampled.set(unit, copy);
+      // A family drawn four times is still one family, and a unit placed by one family alone
+      // can land anywhere: the scale is set over all units, so a few such moved every ability.
+      const distinct = new Set(drawn.filter((family) => row.has(family))).size;
+      if (distinct >= 2) resampled.set(unit, copy);
     }
     for (const [unit, value] of fitFactor(resampled, ABILITY).score)
       draws.set(unit, [...(draws.get(unit) ?? []), value]);

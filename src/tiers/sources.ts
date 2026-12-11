@@ -119,6 +119,11 @@ export interface Loaded {
 /** Vals answers a browser-like agent only; nothing here identifies who is asking. */
 const AGENT = "Mozilla/5.0 (compatible; benchmark-fetch)";
 
+/** BenchLM's page for a model, as Markdown: `<this>/<slug>.md`. */
+const BENCHLM_PAGES = "https://benchlm.ai/md/models";
+/** Pages are fetched for models released in this many days: a little over what `--since` fits. */
+const BENCHLM_PAGES_DAYS = 600;
+
 async function download(url: string): Promise<Buffer> {
   const response = await fetch(url, { headers: { "user-agent": AGENT } });
   if (!response.ok) throw new Error(`${url}: HTTP ${response.status}`);
@@ -149,6 +154,28 @@ export async function fetchSources(cache: string): Promise<void> {
     benchlm: async () => {
       for (const file of ["models.json", "benchmarks.json"])
         await save(path.join(dir("benchlm"), file), `${SOURCES.benchlm.url}/${file}`);
+      // A page per model, for the results by effort that the JSON leaves out. Six at a time.
+      const listed = JSON.parse(readFileSync(path.join(dir("benchlm"), "models.json"), "utf8")) as {
+        items?: Array<{ slug?: unknown; releaseDate?: unknown }>;
+      };
+      const since = new Date(Date.now() - BENCHLM_PAGES_DAYS * 86_400_000).toISOString();
+      const slugs = (listed.items ?? [])
+        .filter((item) => typeof item.releaseDate === "string" && item.releaseDate >= since)
+        .map((item) => item.slug)
+        .filter((slug): slug is string => typeof slug === "string" && /^[a-z0-9._-]+$/.test(slug));
+      const pages = dir(path.join("benchlm", "models"));
+      let missed = 0;
+      const next = async (): Promise<void> => {
+        for (let slug = slugs.pop(); slug; slug = slugs.pop())
+          try {
+            await save(path.join(pages, `${slug}.md`), `${BENCHLM_PAGES}/${slug}.md`);
+          } catch {
+            // One page missing costs one model's results by effort; its other results are in the JSON.
+            missed++;
+          }
+      };
+      await Promise.all(Array.from({ length: 6 }, next));
+      if (missed) console.error(`benchlm: ${missed} model pages not fetched`);
     },
     tbench: () => save(path.join(dir("tbench"), "leaderboard.html"), SOURCES.tbench.url),
     livebench: async () => {
@@ -478,6 +505,82 @@ export function parseBenchlm(models: string, benchmarks: string): Loaded {
           effort: "unknown",
           bench: `benchlm:${key}`,
           score: value / 100,
+          key,
+        });
+      }
+    }
+  }
+  loaded.observations = results
+    .filter(({ key }) => {
+      const [low, high] = range.get(key) ?? [0, 0];
+      return low >= 0 && high <= 100;
+    })
+    .map(({ key: _key, ...observation }) => observation);
+  return loaded;
+}
+
+/**
+ * The "Scores by reasoning effort" sections of BenchLM's pages for models:
+ * a table per benchmark that its publisher ran at several efforts, of the
+ * score and what a task cost at each. These are the only results BenchLM
+ * states an effort for; of its other rows about one in two hundred says
+ * in a note how the model was run. The JSON carries one of a table's
+ * rows for the benchmark, without saying which, so `loadSources` drops
+ * that one where a table is read.
+ *
+ * A benchmark is named by BenchLM's key for it where its link leads to
+ * one key, and by the link otherwise, and is read like the JSON's: a
+ * percentage when every value is 0..100, else left out. Voice benchmarks
+ * and tables that link elsewhere are not read; a second table of one
+ * benchmark on a page (another harness) is not either.
+ */
+export function parseBenchlmEfforts(
+  pages: Array<{ slug: string; text: string }>,
+  benchmarks: string,
+): Loaded {
+  const loaded: Loaded = {
+    observations: [],
+    released: new Map(),
+    names: new Map(),
+    labs: new Map(),
+  };
+  const keys = new Map<string, Set<string>>();
+  const listed = JSON.parse(benchmarks) as { items?: Array<Record<string, unknown>> };
+  for (const item of Array.isArray(listed.items) ? listed.items : []) {
+    const link = /\/benchmarks\/([^/?#]+)$/.exec(String(item["url"] ?? ""))?.[1];
+    if (!link || typeof item["benchmarkKey"] !== "string") continue;
+    keys.set(link, (keys.get(link) ?? new Set()).add(item["benchmarkKey"]));
+  }
+  const keyOf = (link: string): string => {
+    const own = keys.get(link);
+    return own?.size === 1 ? ([...own][0] ?? link) : link;
+  };
+  const results: Array<Observation & { key: string }> = [];
+  const range = new Map<string, [number, number]>();
+  for (const { slug, text } of pages) {
+    const model = modelKey(slug);
+    const section = /^## Scores by reasoning effort$([\s\S]*?)(?=^## |(?![\s\S]))/m.exec(text)?.[1];
+    if (!section) continue;
+    const seen = new Set<string>();
+    for (const table of section.split(/^### /m).slice(1)) {
+      const link = /^\[[^\]]*\]\(\/benchmarks\/([^)/?#]+)\)/.exec(table)?.[1];
+      if (!link || seen.has(link)) continue;
+      seen.add(link);
+      const key = keyOf(link);
+      for (const line of table.split("\n")) {
+        const cells = line.split("|").map((cell) => cell.trim());
+        const effort = (cells[1] ?? "").toLowerCase();
+        const value = /^(-?\d+(?:\.\d+)?)%?$/.exec(cells[2] ?? "")?.[1];
+        if (!line.startsWith("|") || !EFFORTS.has(effort) || value === undefined) continue;
+        const cost = Number(/^\$([\d,]+(?:\.\d+)?)$/.exec(cells[3] ?? "")?.[1]?.replace(/,/g, ""));
+        const [low, high] = range.get(key) ?? [Number(value), Number(value)];
+        range.set(key, [Math.min(low, Number(value)), Math.max(high, Number(value))]);
+        results.push({
+          model,
+          effort,
+          bench: `benchlm:${key}`,
+          score: Number(value) / 100,
+          ...(cost > 0 ? { cost } : {}),
           key,
         });
       }
@@ -947,14 +1050,25 @@ export function loadSources(cache: string): Loaded & { files: Record<string, num
   for (const [config, category] of ARENA)
     one("arena", `${config}-${category}.json`, (body) => parseArena(config, category, body));
   const benchlm = path.join(cache, "benchlm");
-  if (existsSync(path.join(benchlm, "models.json")))
-    merge(
-      parseBenchlm(
-        readFileSync(path.join(benchlm, "models.json"), "utf8"),
-        readFileSync(path.join(benchlm, "benchmarks.json"), "utf8"),
-      ),
-      "benchlm",
+  if (existsSync(path.join(benchlm, "models.json"))) {
+    const benchmarks = readFileSync(path.join(benchlm, "benchmarks.json"), "utf8");
+    const whole = parseBenchlm(readFileSync(path.join(benchlm, "models.json"), "utf8"), benchmarks);
+    const pages = path.join(benchlm, "models");
+    const byEffort = parseBenchlmEfforts(
+      (existsSync(pages) ? readdirSync(pages).sort() : [])
+        .filter((file) => file.endsWith(".md"))
+        .map((file) => ({
+          slug: file.slice(0, -3),
+          text: readFileSync(path.join(pages, file), "utf8"),
+        })),
+      benchmarks,
     );
+    // The JSON's value for a benchmark is one of the efforts a table lists, with the effort left off.
+    const tabled = new Set(byEffort.observations.map((o) => `${o.model}|${o.bench}`));
+    whole.observations = whole.observations.filter((o) => !tabled.has(`${o.model}|${o.bench}`));
+    merge(whole, "benchlm");
+    merge(byEffort, "benchlm");
+  }
   const vals = path.join(cache, "vals");
   for (const file of existsSync(vals) ? readdirSync(vals).sort() : []) {
     const slug = file.replace(/\.html$/, "");

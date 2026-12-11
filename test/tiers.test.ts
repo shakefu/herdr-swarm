@@ -7,6 +7,7 @@ import {
   fitFactor,
   labKey,
   modelKey,
+  modelsPer,
   normal,
   seeded,
   splitEffort,
@@ -18,6 +19,7 @@ import {
   nameEffort,
   parseArena,
   parseBenchlm,
+  parseBenchlmEfforts,
   parseCsv,
   parseEpoch,
   parseLivebench,
@@ -643,6 +645,79 @@ describe("sources", () => {
     expect(loaded.released.get("claude-opus-5-5")).toBe("2026-09-22");
     expect(loaded.names.get("gpt-6-2-sol")).toBe("GPT-6.2 Sol");
     expect(loaded.labs.get("claude-opus-5-5")).toBe("anthropic");
+  });
+
+  it("reads BenchLM's tables of a benchmark run at several efforts", () => {
+    const page = [
+      "# Claude Opus 5.5",
+      "## Reasoning Benchmarks",
+      "| Benchmark | Score | Who ran it | Source |",
+      "| [ARC-AGI-2](/benchmarks/arc-agi-2) | 91.7% | Run by ARC-AGI-2 | x |",
+      "## Scores by reasoning effort",
+      "### [ARC-AGI-2](/benchmarks/arc-agi-2) (Semi-Private set)",
+      "| Effort | Score | Cost per task |",
+      "|---|---|---|",
+      "| Low | 70.1% | $0.24 |",
+      "| Max | 91.7% | $1,001.85 |",
+      "| Turbo | 50% | $1 |",
+      "### [Bug Hunt Bench](/benchmarks/bug-hunt-bench) (Claude Code)",
+      "| Effort | Planted bugs fixed |",
+      "| XHigh | 36.0 |",
+      "### [Bug Hunt Bench](/benchmarks/bug-hunt-bench) (Codex)",
+      "| XHigh | 12.0 |",
+      "### [Elo](/benchmarks/elo)",
+      "| High | 1500 |",
+      "### [Cekura TTS](/voice-benchmarks/cekura-tts)",
+      "| High | 80% | $1 |",
+      "## Other Anthropic Models",
+      "| High | 1% | $1 |",
+    ].join("\n");
+    const benchmarks = JSON.stringify({
+      items: [
+        { benchmarkKey: "arcAgi2", url: "https://benchlm.ai/benchmarks/arc-agi-2" },
+        { benchmarkKey: "bugA", url: "https://benchlm.ai/benchmarks/bug-hunt-bench" },
+        { benchmarkKey: "bugB", url: "https://benchlm.ai/benchmarks/bug-hunt-bench" },
+      ],
+    });
+    const pages = [
+      { slug: "claude-opus-5.5", text: page },
+      { slug: "no-section", text: "# Nothing\n| High | 5% |" },
+    ];
+    expect(parseBenchlmEfforts(pages, benchmarks).observations).toEqual([
+      {
+        model: "claude-opus-5-5",
+        effort: "low",
+        bench: "benchlm:arcAgi2",
+        score: 0.701,
+        cost: 0.24,
+      },
+      {
+        model: "claude-opus-5-5",
+        effort: "max",
+        bench: "benchlm:arcAgi2",
+        score: 0.917,
+        cost: 1001.85,
+      },
+      // Two keys share the link, so the link names it; the second harness's table is not read.
+      { model: "claude-opus-5-5", effort: "xhigh", bench: "benchlm:bug-hunt-bench", score: 0.36 },
+    ]);
+  });
+
+  it("does not let a benchmark few models took at many efforts into the fit", () => {
+    const table: Table = new Map();
+    // Eight models on four benchmarks, and a fifth that two of them took at four efforts each.
+    for (let m = 0; m < 8; m++)
+      table.set(`m${m}|unknown`, new Map(["a", "b", "c", "d"].map((b) => [b, m + (m % 2)])));
+    for (const model of ["m0", "m1"])
+      for (const [i, effort] of ["low", "medium", "high", "max"].entries())
+        table.set(
+          `${model}|${effort}`,
+          new Map([...["a", "b", "c", "d"].map((b): [string, number] => [b, i]), ["few", i * 3]]),
+        );
+    expect(modelsPer(table).get("few")).toBe(2);
+    const fit = fitFactor(table, { minUnits: 3, minBenches: 4, scaled: true });
+    expect(fit.loading.has("a")).toBe(true);
+    expect(fit.loading.has("few")).toBe(false);
   });
 
   it("reads Terminal-Bench's rows out of its page data: best agent per model and effort", () => {

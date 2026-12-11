@@ -1891,7 +1891,11 @@ picks from it.
   - Vals AI: no export; each benchmark page carries its table as an Astro
     island's props, with cost and latency per test. CC BY 4.0.
   - BenchLM: JSON of results other people published, one per model with
-    no effort stated. CC BY-NC 4.0, so `data/tiers.json` is not for
+    no effort stated; and its page per model, for the tables of a
+    benchmark its publisher ran at several efforts, with the cost at
+    each (FrontierCode 2.0, ARC-AGI, Bug Hunt Bench and ten more, for
+    49 models on 2026-12-11). The pages do not say what effort the
+    other results ran at: 43 of 7,834 rows do, in a note. CC BY-NC 4.0, so `data/tiers.json` is not for
     commercial use while it is a source; taking it out is one entry in
     `SOURCES`.
   - Terminal-Bench's leaderboard page (rows per agent, model and effort,
@@ -1926,8 +1930,8 @@ picks from it.
   highest, and a row with no effort is given the one its source ran at,
   where the source says: Vals runs at the highest setting (Gemini with
   none set), and OpenRouter and LiveBench send none. The other sources do
-  not say, BenchLM above all, and their rows keep `unknown`: 72% of
-  results on 2026-12-10. The table also lists what is not a model
+  not say, BenchLM above all, and their rows keep `unknown`: three
+  quarters of results on 2026-12-11. The table also lists what is not a model
   (Sakana's Fugu calls other vendors' models), which is left out.
 - A pick must always set an effort: an agent asked for its default gives
   whatever was last saved in it.
@@ -1948,7 +1952,9 @@ picks from it.
   compare different tests. One factor is fitted under the table with
   holes, `value ≈ loading[family] × ability[unit] + offset[family]`,
   by alternating least squares; a unit is placed by the units that share
-  families with it. One factor is enough for ability: fitted on
+  families with it. A family counts only if eight models took it, at
+  whatever efforts: one run on three models at five efforts each says
+  how three models compare. One factor is enough for ability: fitted on
   coding-agent benchmarks alone it ranks models the same (rank
   correlation 0.98 over 104 models, 2026-12-08). What a unit does beyond
   its ability on those is kept as `coding`, the mean residual.
@@ -1961,6 +1967,11 @@ picks from it.
   the spread of a unit's ability over those is how much it depends on
   which families were run; to that is added what a unit on few results
   cannot know, the scatter of one result over the unit's summed loadings.
+  A unit is in a round only with two different families drawn: placed by
+  one family alone it can land anywhere, and since the scale is set over
+  all units, four such rounds in a hundred doubled the error of every
+  leading model (0.12 to 0.25) once the tables by effort added units on
+  few families.
   The median error is about 0.2, where neighbouring models at the top
   sit 0.01 to 0.08 apart.
 - Cost: log10 dollars per task, fitted the same way with every loading at
@@ -2072,12 +2083,13 @@ at the pick.
   model is held to (`held`), the one a `frontier` pick takes. Letting
   every effort stand at `frontier` on its own was tried and not kept:
   `gpt-6-2-astra` at `low`, on four results, took 17% of picks.
-- What an effort's entry measures is partly which source ran it. Of 183
-  entries with a stated effort that can be picked, 66 have four fifths of
-  their results from one source, and `unknown` is mostly BenchLM:
-  `gpt-6-2-astra` is 1.61 at `unknown` (BenchLM) and 1.01 at `max` (Vals
-  and Arena), which is two sets of benchmarks and not what the effort
-  does. Stated efforts on more of the rows is what would separate them.
+- What an effort's entry measures is partly which source ran it. Of 194
+  entries with a stated effort that can be picked, 28 have four fifths of
+  their results from one source (66 of 183 before BenchLM's tables by
+  effort were read), and `unknown` is mostly BenchLM: `gpt-6-2-astra` is
+  1.60 at `unknown` (BenchLM) and 1.11 at `max` (Vals and Arena), which
+  is two sets of benchmarks and not what the effort does. No public
+  source states the effort of the rest; runs of our own would.
 
 Not built yet: the `spawn` option and the MCP tool that take a level and
 resolve it against the agent cache by `modelKey`; the weekly rebuild in

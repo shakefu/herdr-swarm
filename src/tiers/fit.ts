@@ -94,7 +94,12 @@ export function median(xs: number[]): number {
 export type Table = Map<string, Map<string, number>>;
 
 export interface FitOptions {
-  /** A benchmark with fewer units is left out. */
+  /**
+   * A benchmark that fewer models took is left out. Models, not units: one
+   * run on three models at five efforts each has fifteen units and still
+   * only says how three models compare, and its loading, fitted on those,
+   * moves every ability with it.
+   */
   minUnits: number;
   /** A unit with fewer of the remaining benchmarks is left out. */
   minBenches: number;
@@ -116,6 +121,16 @@ export interface Fit {
   residual: Table;
 }
 
+/** bench → how many models have a value for it, at any effort (a unit is `model|effort`). */
+export function modelsPer(table: Table): Map<string, number> {
+  const models = new Map<string, Set<string>>();
+  for (const [unit, row] of table) {
+    const model = unit.split("|")[0] ?? unit;
+    for (const bench of row.keys()) models.set(bench, (models.get(bench) ?? new Set()).add(model));
+  }
+  return new Map([...models].map(([bench, own]) => [bench, own.size]));
+}
+
 /**
  * One factor under a table with holes: `value[unit][bench] ≈ loading[bench]
  * × score[unit] + offset[bench]`, by alternating least squares over the
@@ -124,9 +139,7 @@ export interface Fit {
  * models that took both.
  */
 export function fitFactor(table: Table, opts: FitOptions): Fit {
-  const count = new Map<string, number>();
-  for (const row of table.values())
-    for (const bench of row.keys()) count.set(bench, (count.get(bench) ?? 0) + 1);
+  const count = modelsPer(table);
   const cells: Table = new Map();
   for (const [unit, row] of table) {
     const kept = new Map([...row].filter(([bench]) => (count.get(bench) ?? 0) >= opts.minUnits));
