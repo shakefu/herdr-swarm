@@ -168,6 +168,8 @@ describe("herdr-swarm mcp", () => {
       "- fake (model: small, medium, large; effort: low, medium, high)",
     );
     expect(instructions).toContain("spawn takes model and effort for a registry agent");
+    // The table's models that the fake agent offers, by the level each measures at.
+    expect(instructions).toContain("- frontier: large\n- standard: medium\n- cheap: small");
     expect(JSON.stringify(spawn.inputSchema)).toContain("The model the agent runs on");
     expect(Object.keys((spawn.inputSchema as { properties: object }).properties)).toEqual(
       expect.arrayContaining(["model", "effort"]),
@@ -309,8 +311,10 @@ describe("herdr-swarm mcp", () => {
       effort: "medium",
       measuredAt: "unknown",
     });
-    const unlike = (await call("pick_models", { level: "cheap", count: 3, avoid: ["large"] }))
-      .structuredContent as { picks: { key: string }[]; short: number };
+    // Named under another spelling, a model to avoid is still found.
+    const unlike = (
+      await call("pick_models", { level: "cheap", count: 3, avoid: ["Vendor/Large"] })
+    ).structuredContent as { picks: { key: string }[]; short: number };
     expect(unlike.picks.map((p) => p.key).sort()).toEqual(["medium", "small"]);
     expect(unlike.short).toBe(1);
 

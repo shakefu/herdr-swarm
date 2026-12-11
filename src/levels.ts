@@ -205,9 +205,13 @@ export function pickRuns(file: TiersFile, offers: Offer[], request: PickRequest)
       const effort = effortFor(entry, offer);
       return effort === undefined ? [] : [{ offer, effort }];
     });
-  // A name to avoid may be an agent's own spelling of the model.
+  // A name to avoid may be any spelling of the model: an agent's, or a vendor's (`GPT-6.1 Sol`).
+  const known = new Set(file.entries.map((entry) => entry.model));
   const avoid = (request.avoid ?? []).map(
-    (name) => offers.find((offer) => offer.value === name)?.model ?? name,
+    (name) =>
+      offers.find((offer) => offer.value === name)?.model ??
+      tableModel({ value: name }, known) ??
+      name,
   );
   const selection = select(file, {
     level: request.level,
