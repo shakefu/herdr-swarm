@@ -116,20 +116,22 @@ export const DEFAULTS: Record<string, Levels> = {
 /**
  * How a source runs a model it names no effort for, where it says. Vals:
  * "we generally run models on their highest setting", but "Gemini's
- * leaderboard runs set no effort level". OpenRouter records null "when
- * unset", and LiveBench sends none when its config has none, so those ran
- * at the API's level. The other sources do not say, and stay unknown.
+ * leaderboard runs set no effort level". LiveBench states an effort for
+ * each model in its page's script, which its parser reads; a model that
+ * has none there ran with none set, at the API's level. The other sources
+ * do not say, and stay unknown: OpenRouter's leaderboard export has no
+ * effort field, and its harness defaults to `high` but can be set per run.
  */
 function policy(bench: string, model: string): keyof Levels | null {
   const source = bench.slice(0, bench.indexOf(":"));
   if (source === "vals") return model.startsWith("gemini") ? "api" : "top";
-  if (source === "openrouter" || source === "livebench") return "api";
+  if (source === "livebench") return "api";
   return null;
 }
 
 /** `observation` with the effort it was run at in place of `unknown`, where that is known. */
 export function pinEffort(observation: Observation): Observation {
-  if (observation.effort !== "unknown") return observation;
+  if (observation.effort !== "unknown" || observation.unpinned) return observation;
   const which = policy(observation.bench, observation.model);
   const effort = which ? DEFAULTS[observation.model]?.[which] : null;
   return effort ? { ...observation, effort } : observation;

@@ -74,6 +74,7 @@ export const CODING_FAMILIES = new Set([
   "frontierswe",
   "frontiercode",
   "swebench",
+  "swerebench",
   "mirrorcode",
   "gso",
   "programbench",

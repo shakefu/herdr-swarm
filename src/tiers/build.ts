@@ -5,8 +5,9 @@
  *   node src/tiers/build.ts [--offline] [--cache DIR] [--out FILE] [--since YYYY-MM-DD]
  *                           [--bootstrap N] [--floor-share X] [--strict]
  */
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 
 import { CODING_FAMILIES, familyOf } from "./families.ts";
@@ -155,6 +156,35 @@ export interface BuildOptions {
   floorShare: number;
 }
 
+/**
+ * One observation per model, effort and benchmark: the mean of those a
+ * source lists more than once (a snapshot beside the model's plain name,
+ * two rows of one leaderboard), with the mean of the costs and times that
+ * are there. Every use of the results then sees the same one: the fit
+ * kept the last of them while the floor counted each.
+ */
+export function distinct(observations: Observation[]): Observation[] {
+  const cells = new Map<string, Observation[]>();
+  for (const o of observations) {
+    const key = `${unitKey(o.model, o.effort)}|${o.bench}`;
+    cells.set(key, [...(cells.get(key) ?? []), o]);
+  }
+  const mean = (xs: number[]): number => xs.reduce((a, b) => a + b, 0) / xs.length;
+  return [...cells.values()].map((same) => {
+    const first = same[0]!;
+    if (same.length === 1) return first;
+    const costs = same.flatMap((o) => o.cost ?? []);
+    const times = same.flatMap((o) => o.latency ?? []);
+    const { cost: _cost, latency: _latency, ...rest } = first;
+    return {
+      ...rest,
+      score: mean(same.map((o) => o.score)),
+      ...(costs.length ? { cost: mean(costs) } : {}),
+      ...(times.length ? { latency: mean(times) } : {}),
+    };
+  });
+}
+
 function table(observations: Observation[], pick: (o: Observation) => number | undefined): Table {
   const out: Table = new Map();
   for (const o of observations) {
@@ -288,7 +318,9 @@ export function buildEntries(
 } {
   const { released, names, labs } = loaded;
   // A model no source dates cannot be told from an old one, so it is left out.
-  const recent = loaded.observations.filter((o) => (released.get(o.model) ?? "") >= opts.since);
+  const recent = distinct(
+    loaded.observations.filter((o) => (released.get(o.model) ?? "") >= opts.since),
+  );
   const scores = byFamily(
     table(recent, (o) => (o.raw ? o.score : logit(o.score))),
     true,
@@ -410,18 +442,28 @@ async function main(): Promise<void> {
     new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 18, now.getUTCDate()))
       .toISOString()
       .slice(0, 10);
+  // Before anything is fetched or written: an entry's error comes from these rounds, an entry
+  // with none is never picked, and so a build with too few of them is a table nothing is in.
+  const rounds = Number(values.bootstrap);
+  if (!Number.isInteger(rounds) || rounds < 20)
+    throw new Error(`--bootstrap must be a whole number of at least 20, not ${values.bootstrap}`);
+  const floorShare = Number(values["floor-share"]);
+  if (!(floorShare > 0 && floorShare < 1))
+    throw new Error(`--floor-share must be between 0 and 1, not ${values["floor-share"]}`);
   if (!values.offline) await fetchSources(values.cache);
   const loaded = loadSources(values.cache);
   const opts = {
     since,
-    bootstrap: Number(values.bootstrap),
+    bootstrap: rounds,
     seed: 1,
-    floorShare: Number(values["floor-share"]),
+    floorShare,
   };
   const built = buildEntries(loaded, opts);
-  if (built.entries.length < 50)
+  // Counted as a pick counts them: entries whose ability is sure enough to be picked.
+  const usable = built.entries.filter((e) => e.error !== null && e.error <= built.maxError);
+  if (usable.length < 50)
     throw new Error(
-      `only ${built.entries.length} entries from ${JSON.stringify(loaded.files)}: a source changed shape`,
+      `only ${usable.length} entries that can be picked (of ${built.entries.length}) from ${JSON.stringify(loaded.files)}: a source changed shape`,
     );
   // Unattended, a source that came up short must not quietly thin the table: the table stays.
   if (values.strict && existsSync(values.out)) {
@@ -458,11 +500,14 @@ async function main(): Promise<void> {
       ` "similarity": {\n  "models": ${JSON.stringify(built.similarity.models)},\n` +
       `  "rows": [\n${lines(built.similarity.rows)}\n  ]\n }\n}\n`,
   );
-  const steady = built.entries.filter((e) => e.error !== null && e.error <= built.maxError);
+  const steady = usable;
   console.log(
     `${values.out}: ${built.entries.length} entries since ${since} (${steady.length} within the error limit), ` +
       `floor ${built.floor}, step ${built.step}, files ${JSON.stringify(loaded.files)}`,
   );
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) await main();
+// As URLs of the real path: a space is written differently in each, and node gives this
+// module's path with links followed (`/tmp` on a Mac) and the argument as it was typed.
+if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href)
+  await main();

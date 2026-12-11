@@ -741,6 +741,12 @@ describe("bridge", () => {
       { name: "XDG_CONFIG_HOME", value: "/xdg" },
       { name: "HERDR_SWARM_PARENT_PORT", value: "4321" },
     ]);
+    // A table named relative to here is passed on whole: the server starts in the agent's folder.
+    expect(swarmMcpServer(1, { HERDR_SWARM_TIERS: "tiers.json" }).env[0]).toEqual({
+      name: "HERDR_SWARM_TIERS",
+      value: path.resolve("tiers.json"),
+    });
+    expect(swarmMcpServer(1, { HERDR_SWARM_TIERS: "" }).env).toHaveLength(1);
     expect(swarmMcpServer(1, { PATH: "/bin", XDG_CONFIG_HOME: "" }).env).toEqual([
       { name: "PATH", value: "/bin" },
       { name: "HERDR_SWARM_PARENT_PORT", value: "1" },

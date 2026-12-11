@@ -1,6 +1,17 @@
+import { spawnSync } from "node:child_process";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+
 import { describe, expect, it } from "vitest";
 
-import { buildEntries, similarity, type TierEntry, type TiersFile } from "../src/tiers/build.ts";
+import {
+  buildEntries,
+  distinct,
+  similarity,
+  type TierEntry,
+  type TiersFile,
+} from "../src/tiers/build.ts";
 import { DEFAULTS, NOT_MODELS, pinEffort } from "../src/tiers/efforts.ts";
 import { familyOf } from "../src/tiers/families.ts";
 import {
@@ -17,6 +28,7 @@ import {
 import { LEVELS, levelsOf, parseLevel, select, standings } from "../src/tiers/select.ts";
 import {
   nameEffort,
+  loadSources,
   parseArena,
   parseBenchlm,
   parseBenchlmEfforts,
@@ -44,6 +56,13 @@ describe("model names", () => {
       expect(modelKey(name)).toBe("gpt-6-2-astra");
     expect(modelKey("meta/muse_spark_1_2")).toBe("muse-spark-1-2");
     expect(modelKey("deepseek-v4-flash-0731")).toBe("deepseek-v4-flash");
+    // A year and a month is a release, not a snapshot: Mistral Medium 3.5 and 3.1.
+    expect(modelKey("mistral-medium-2604")).toBe("mistral-medium-2604");
+    expect(modelKey("mistral-medium-2508")).toBe("mistral-medium-2508");
+    expect(modelKey("claude-haiku-4-5-20251001")).toBe("claude-haiku-4-5");
+    // Terminal-Bench names a Claude without its family.
+    expect(modelKey("Opus 5.5")).toBe("claude-opus-5-5");
+    expect(modelKey("opus")).toBe("opus");
   });
 
   it("splits an effort off an Epoch model version, and only an effort", () => {
@@ -436,6 +455,25 @@ describe("select", () => {
     expect(strict).toMatchObject({ short: 2, avoidIgnored: false });
   });
 
+  it("at the frontier, counts down from the best model that is not to be avoided", () => {
+    // Without alpha-2 and beta-2 the best left is gamma-2, then alpha-mini 0.15 under it.
+    const only = (e: TierEntry): boolean => ["alpha-2", "alpha-mini"].includes(e.model);
+    const random = seeded(4);
+    const rest = select(file, { level: 0, available: only, avoid: ["alpha-2"], random });
+    // alpha-mini is 0.25 under alpha-2, more than a step: with the leader ruled out it still stands.
+    expect(rest.picks.map((e) => e.model)).toEqual(["alpha-mini"]);
+    expect(rest.short).toBe(0);
+    // Not avoided, the leader keeps the frontier to itself.
+    for (let i = 0; i < 30; i++)
+      expect(select(file, { level: 0, available: only, random }).picks[0]?.model).toBe("alpha-2");
+  });
+
+  it("runs a model's cheaper effort when cost is left out of the weighing", () => {
+    // beta-2 as measured (2x) is listed before beta-2 at low (0.5x): where both clear, low runs.
+    const rows = standings(file, { level: 3, costPull: 0, random: seeded(4) }, 600);
+    expect(rows.filter((s) => s.model === "beta-2").map((s) => s.effort)).toEqual(["low"]);
+  });
+
   it("stands a model with its cheapest entry that clears", () => {
     const efforts = standings(file, { level: 2, random: seeded(2) }, 800);
     expect(efforts.find((s) => s.model === "beta-2")).toMatchObject({ effort: "low", cost: 0.5 });
@@ -618,6 +656,13 @@ describe("sources", () => {
       [],
     );
     expect(parseEpoch("none", "Model version,Minutes\na_high,5").observations).toEqual([]);
+    // GPQA Diamond's header, and the column Epoch's metadata names where a file has several.
+    const gpqa = "Model version,mean_score,Best score (across scorers)\na_high,0.1,0.8";
+    expect(parseEpoch("gpqa", gpqa).observations[0]?.score).toBe(0.8);
+    const apex = "Model version,Pass@1 score,Mean score\na_high,0.3,0.6";
+    expect(parseEpoch("apex", apex).observations[0]?.score).toBe(0.3);
+    expect(parseEpoch("apex", apex, "Mean score").observations[0]?.score).toBe(0.6);
+    expect(parseEpoch("apex", apex, "Not there").observations[0]?.score).toBe(0.3);
   });
 
   it("reads BenchLM's per-model results, less what is reversed, restated or not a share", () => {
@@ -686,10 +731,38 @@ describe("sources", () => {
     const benchmarks = JSON.stringify({
       items: [
         { benchmarkKey: "arcAgi2", url: "https://benchlm.ai/benchmarks/arc-agi-2" },
-        { benchmarkKey: "bugA", url: "https://benchlm.ai/benchmarks/bug-hunt-bench" },
-        { benchmarkKey: "bugB", url: "https://benchlm.ai/benchmarks/bug-hunt-bench" },
+        {
+          benchmarkKey: "bug-hunt-bench",
+          name: "Bug Hunt Bench",
+          url: "https://benchlm.ai/benchmarks/bug-hunt-bench",
+        },
+        {
+          benchmarkKey: "tb40",
+          name: "Terminal-Bench 4.0",
+          url: "https://benchlm.ai/benchmarks/terminal-bench",
+        },
+        {
+          benchmarkKey: "tb41",
+          name: "Terminal-Bench 4.1",
+          url: "https://benchlm.ai/benchmarks/terminal-bench",
+        },
       ],
     });
+    // Two versions share a link: the heading names the one, and each is read under its own key.
+    const versions = [
+      "## Scores by reasoning effort",
+      "### [Terminal-Bench 4.1](/benchmarks/terminal-bench)",
+      "| XHigh | 53.3% | $2 |",
+      "### [Terminal-Bench 4.0](/benchmarks/terminal-bench)",
+      "| XHigh | 60% | $2 |",
+      "### [Terminal-Bench 9](/benchmarks/terminal-bench)",
+      "| XHigh | 1% | $2 |",
+    ].join("\n");
+    expect(
+      parseBenchlmEfforts([{ slug: "m", text: versions }], benchmarks).observations.map(
+        (o) => `${o.bench} ${o.score.toFixed(3)}`,
+      ),
+    ).toEqual(["benchlm:tb41 0.533", "benchlm:tb40 0.600", "benchlm:terminal-bench 0.010"]);
     const pages = [
       { slug: "claude-opus-5.5", text: page },
       { slug: "no-section", text: "# Nothing\n| High | 5% |" },
@@ -709,8 +782,41 @@ describe("sources", () => {
         score: 0.917,
         cost: 1001.85,
       },
-      // Two keys share the link, so the link names it; the second harness's table is not read.
-      { model: "claude-opus-5-5", effort: "xhigh", bench: "benchlm:bug-hunt-bench", score: 0.36 },
+      // A count of the 105 planted bugs, not a percentage; the second harness's table is not read.
+      {
+        model: "claude-opus-5-5",
+        effort: "xhigh",
+        bench: "benchlm:bug-hunt-bench",
+        score: 36 / 105,
+      },
+    ]);
+  });
+
+  it("makes one observation of a cell a source lists twice, for every use of it", () => {
+    const o = (score: number, more: Partial<Observation> = {}): Observation => ({
+      model: "m",
+      effort: "max",
+      bench: "vals:tb4",
+      score,
+      ...more,
+    });
+    expect(
+      distinct([
+        o(0.4, { cost: 2 }),
+        o(0.2),
+        o(0.3, { cost: 4, latency: 10 }),
+        { ...o(0.9), effort: "low" },
+      ]),
+    ).toEqual([
+      {
+        model: "m",
+        effort: "max",
+        bench: "vals:tb4",
+        score: expect.closeTo(0.3, 9),
+        cost: 3,
+        latency: 10,
+      },
+      { model: "m", effort: "low", bench: "vals:tb4", score: 0.9 },
     ]);
   });
 
@@ -809,6 +915,14 @@ describe("sources", () => {
       },
       { model: "gpt-6-astra", effort: "high", bench: "livebench:coding", score: 0.8 },
     ]);
+    // The page's script says what each model ran at; the CSV's ids are bare.
+    const script =
+      'x={"claude-opus-5.5":{displayName:"Claude Opus 5.5 (xhigh)",organization:"Anthropic",effort:"xhigh",reasoner:!0,notes:["a {b} c"]},"other":{displayName:"Other",url:"u"}}';
+    expect(parseLivebench(table, times, script).observations.map((o) => o.effort)).toEqual([
+      "xhigh",
+      "xhigh",
+      "high",
+    ]);
   });
 
   it("reads the results out of a Vals page's island props", () => {
@@ -854,6 +968,33 @@ describe("sources", () => {
       { model: "claude-opus-5-5", effort: "unknown", bench: "vals:tb", score: 0.65 },
     ]);
     expect(parseVals("tb", "<p>no table</p>").observations).toEqual([]);
+
+    // A model listed again with an effort on its name is that model at that effort, and the
+    // plain row beside it was then not the top run. A model whose name ends so is left alone.
+    const island = (overall: object): string =>
+      `<astro-island props="${JSON.stringify(
+        (tag({ title: "accuracy table", tasks: { overall } }) as [number, unknown])[1],
+      ).replace(/"/g, "&quot;")}"></astro-island>`;
+    const twice = parseVals(
+      "tb4",
+      island({
+        "meta/muse_spark_1_3": { accuracy: 10.606 },
+        "meta/muse_spark_1_3_max": { accuracy: 24.747 },
+        "alibaba/qwen3.8-max": { accuracy: 30 },
+      }),
+    );
+    expect(twice.observations).toEqual([
+      {
+        model: "muse-spark-1-3",
+        effort: "unknown",
+        unpinned: true,
+        bench: "vals:tb4",
+        score: 0.10606,
+      },
+      { model: "muse-spark-1-3", effort: "max", bench: "vals:tb4", score: 0.24747 },
+      { model: "qwen3-8-max", effort: "unknown", bench: "vals:tb4", score: 0.3 },
+    ]);
+    expect(twice.names.get("muse-spark-1-3")).toBe("muse_spark_1_3");
   });
 
   it("takes an effort off a name however a leaderboard writes it", () => {
@@ -1049,12 +1190,16 @@ describe("sources", () => {
     expect(pinned("vals:swebench", "claude-opus-5-5")).toBe("max");
     expect(pinned("vals:swebench", "gemini-4-neon")).toBe("high");
     expect(pinned("vals:swebench", "gemini-4-carbon")).toBe("medium");
-    // OpenRouter and LiveBench send none, so the API's own level applied.
-    expect(pinned("openrouter:gpqa_diamond", "claude-opus-5-5")).toBe("medium");
+    // A LiveBench row its script names no effort for ran with none set: the API's own level.
     expect(pinned("livebench:coding", "claude-fable-5-2")).toBe("high");
-    expect(pinned("openrouter:gpqa_diamond", "gpt-5-4")).toBe("none");
+    // OpenRouter's export has no effort field and its harness can set one per run: not known.
+    expect(pinned("openrouter:gpqa_diamond", "claude-opus-5-5")).toBe("unknown");
+    // A row its source ran beside a named top-effort run of the same model was not at the top.
+    expect(pinEffort({ ...row("vals:tb4", "muse-spark-1-3"), unpinned: true }).effort).toBe(
+      "unknown",
+    );
     // No documented default, a source that does not say, a model not in the table, a stated effort: left alone.
-    expect(pinned("openrouter:gpqa_diamond", "gpt-6-2-astra")).toBe("unknown");
+    expect(pinned("livebench:coding", "gpt-6-2-astra")).toBe("unknown");
     expect(pinned("vals:swebench", "gpt-6-2-astra")).toBe("max");
     expect(pinned("benchlm:swePro", "claude-opus-5-5")).toBe("unknown");
     expect(pinned("vals:swebench", "some-new-model")).toBe("unknown");
@@ -1064,4 +1209,104 @@ describe("sources", () => {
     );
     expect(NOT_MODELS.has("sakana-fugu-ultra")).toBe(true);
   });
+});
+
+describe("loadSources", () => {
+  it("counts the files each source was read from, and reads no submission outside its cache", () => {
+    const root = mkdtempSync(path.join(tmpdir(), "tiers-cache-"));
+    try {
+      const cache = path.join(root, "cache");
+      const put = (file: string, body: unknown): void => {
+        mkdirSync(path.dirname(path.join(cache, file)), { recursive: true });
+        writeFileSync(
+          path.join(cache, file),
+          typeof body === "string" ? body : JSON.stringify(body),
+        );
+      };
+      const submission = (model: string) => ({
+        model_name: model,
+        submission_type: "standard",
+        reasoning_effort: "max",
+        results: { retail: { pass_1: 80, cost: 0.4 } },
+      });
+      // The manifest is someone else's: an id that climbs out of the cache names a file here.
+      put("../outside.json", submission("Outside"));
+      put("tau/manifest.json", { submissions: ["one", "two", "../../outside", "gone"] });
+      put("tau/one.json", submission("One"));
+      put("tau/two.json", submission("Two"));
+      const page = (score: number): string =>
+        `## Scores by reasoning effort\n### [B](/benchmarks/b)\n| High | ${score}% | $1 |\n`;
+      put("benchlm/benchmarks.json", {
+        items: [{ benchmarkKey: "b", name: "B", url: "x/benchmarks/b" }],
+      });
+      put("benchlm/models.json", {
+        items: [{ slug: "alpha", model: "Alpha", benchmarks: { coding: { b: 50, c: 60 } } }],
+      });
+      put("benchlm/models/alpha.md", page(50));
+      put("benchlm/models/beta.md", page(40));
+      put("benchlm/models/gamma.md", "# no tables");
+      const loaded = loadSources(cache);
+      expect(loaded.observations.map((o) => o.model).sort()).toEqual([
+        "alpha",
+        "alpha",
+        "beta",
+        "one",
+        "two",
+      ]);
+      // Two submissions; the JSON and the two pages that gave a table. One page fewer shows.
+      expect(loaded.files).toMatchObject({ tau: 2, benchlm: 3 });
+      rmSync(path.join(cache, "benchlm", "models", "beta.md"));
+      expect(loadSources(cache).files["benchlm"]).toBe(2);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("script/tiers", () => {
+  /** `src/tiers` copied under a folder with a space in its name, and run from there. */
+  const run = (args: string[]): { status: number | null; stderr: string; out: string } => {
+    const root = mkdtempSync(path.join(tmpdir(), "tiers build "));
+    try {
+      cpSync(path.join(import.meta.dirname, "..", "src", "tiers"), path.join(root, "tiers"), {
+        recursive: true,
+      });
+      const out = path.join(root, "tiers.json");
+      writeFileSync(out, "as it was");
+      const done = spawnSync(
+        process.execPath,
+        [
+          "--experimental-strip-types",
+          "--no-warnings",
+          path.join(root, "tiers", "build.ts"),
+          "--offline",
+          "--cache",
+          path.join(root, "cache"),
+          "--out",
+          out,
+          ...args,
+        ],
+        { encoding: "utf8" },
+      );
+      return { status: done.status, stderr: done.stderr, out: readFileSync(out, "utf8") };
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  };
+
+  it("runs from a path with a space in it, and writes no table it could not pick from", () => {
+    // It ran (a path with a space once skipped the whole build, exit 0) and found nothing to fit.
+    const empty = run([]);
+    expect(empty.status).toBe(1);
+    expect(empty.stderr).toContain("entries that can be picked");
+    expect(empty.out).toBe("as it was");
+    // No bootstrap rounds would leave every entry without an error, and so never picked.
+    for (const rounds of ["0", "abc", "3.5"]) {
+      const refused = run(["--bootstrap", rounds]);
+      expect(refused.status).toBe(1);
+      expect(refused.stderr).toContain("--bootstrap must be a whole number of at least 20");
+      expect(refused.out).toBe("as it was");
+    }
+    expect(run(["--floor-share", "2"]).stderr).toContain("--floor-share must be between 0 and 1");
+  }, 30_000);
 });

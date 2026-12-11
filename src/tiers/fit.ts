@@ -24,6 +24,12 @@ export interface Observation {
   cost?: number;
   /** Seconds for one task, when the source measured it. */
   latency?: number;
+  /**
+   * With an `unknown` effort: the source ran this at a setting it does not
+   * name and that is known not to be the one its other rows are pinned to,
+   * so the effort stays unstated.
+   */
+  unpinned?: boolean;
 }
 
 /** `model|effort`: what a tier is given to. */
@@ -50,6 +56,12 @@ export const EFFORTS = new Set([
  * (`anthropic/`, `OpenAI: `), `.` and `_` as `-`, no trailing snapshot date.
  * `openai/gpt-6.2-astra`, `GPT-6.2 Astra` and `gpt-6.2-astra-2026-11-17`
  * all give `gpt-6-2-astra`.
+ *
+ * A four-digit tail is a snapshot only when it reads as a month and a day
+ * (`deepseek-v4-pro-0813`): Mistral's `mistral-medium-2604` and `-2508`
+ * are a year and a month, and two releases with different results. A
+ * Claude named without its family (`Opus 5.5`, as Terminal-Bench does) is
+ * given it, or its results join no other source's.
  */
 export function modelKey(name: string): string {
   return name
@@ -58,9 +70,10 @@ export function modelKey(name: string): string {
     .replace(/\(.*?\)/g, "")
     .trim()
     .replace(/[._\s]+/g, "-")
-    .replace(/-(20\d\d-?\d\d-?\d\d|\d{4})$/, "")
+    .replace(/-(20\d\d-?\d\d-?\d\d|(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01]))$/, "")
     .replace(/-+/g, "-")
-    .replace(/^-|-$/g, "");
+    .replace(/^-|-$/g, "")
+    .replace(/^(opus|sonnet|haiku|fable|mythos)-(?=\d)/, "claude-$1-");
 }
 
 /** Epoch's `Model version` (`gemini-4-neon_xhigh`) as a model name and an effort. */

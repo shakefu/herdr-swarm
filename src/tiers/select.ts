@@ -241,7 +241,12 @@ export function select(file: TiersFile, request: Request): Selection {
   const entries = field(file, request);
   if (!entries.length) return none;
   const models = byModelOf(entries);
-  const { bar: barOf } = bars(file, models);
+  const avoided = new Set((request.avoid ?? []).map(modelKey));
+  // At the frontier a model to avoid does not set the bar: with the leader ruled out, the
+  // best is the best of the rest, not nothing.
+  const ranked =
+    level === 0 ? new Map([...models].filter(([model]) => !avoided.has(model))) : models;
+  const { bar: barOf } = bars(file, ranked.size ? ranked : models);
   const last = LEVELS.indexOf("cheap");
   const bar = barOf(level);
   const byModel = new Map<string, { entry: TierEntry; draw: number }>();
@@ -263,11 +268,14 @@ export function select(file: TiersFile, request: Request): Selection {
           : []
         : own.filter((e) => drawOf(e) >= bar);
     if (!standing.length) continue;
-    const cheapest = standing.reduce((a, b) => (burden(b) < burden(a) ? b : a));
+    // By what it is weighed by, then by cost: with cost left out of the weighing
+    // (`costPull: 0`) every effort weighs the same, and the cheaper one is still the one to run.
+    const cheapest = standing.reduce((a, b) =>
+      burden(b) < burden(a) || (burden(b) === burden(a) && costOf(b) < costOf(a)) ? b : a,
+    );
     byModel.set(model, { entry: cheapest, draw: drawOf(cheapest) });
   }
   const like = likeness(file);
-  const avoided = new Set((request.avoid ?? []).map(modelKey));
   // A model to avoid that the table does not list still has no lab to go by.
   const references: Array<{ model: string; lab: string | null }> = [...avoided].map((model) => ({
     model,

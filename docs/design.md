@@ -1920,7 +1920,13 @@ picks from it.
   within its benchmark as it is and is never a pass rate. A page or file
   that changes shape yields nothing; a source that cannot be fetched is
   reported and skipped; and the build fails under fifty entries rather
-  than write a thin table.
+  than write a thin table. A refresh removes the files of a source that
+  the source no longer lists (an Epoch benchmark, a Vals page, a BenchLM
+  model page, a tau-bench submission): the cache is what the build reads,
+  and a dropped benchmark must not be fitted from last month's file.
+  Epoch's `benchmark_metadata.csv` names each file's headline column;
+  twenty files, GPQA Diamond and SWE-bench Verified among them, keep it
+  under a header that was not read at first.
 - Unstated efforts (`efforts.ts`): most rows name no effort, and "default"
   is three things: the level an API uses when a request sets none, the
   level a vendor's agent starts at, and the level a person last picked
@@ -1929,14 +1935,29 @@ picks from it.
   hand-kept table gives each documented model its API level and its
   highest, and a row with no effort is given the one its source ran at,
   where the source says: Vals runs at the highest setting (Gemini with
-  none set), and OpenRouter and LiveBench send none. The other sources do
-  not say, BenchLM above all, and their rows keep `unknown`: three
-  quarters of results on 2026-12-11. The table also lists what is not a model
+  none set), except a model it lists a second time with an effort on its
+  name (`muse_spark_1_3_max`), which is that model at that effort and
+  shows the plain row was not the top run. LiveBench states the effort of
+  each model in its page's script (all 68 on 2026-12-11, 49 at `max`),
+  which is read; its CSV ids are bare, and pinning them to the API's
+  level, as was done first, was wrong for every one. OpenRouter's
+  leaderboard export has no effort field and its harness defaults to
+  `high` but takes one per run, so its rows stay `unknown`. The other
+  sources do not say, BenchLM above all: three quarters of results on
+  2026-12-11. The table also lists what is not a model
   (Sakana's Fugu calls other vendors' models), which is left out.
 - A pick must always set an effort: an agent asked for its default gives
   whatever was last saved in it.
 - Names: `modelKey` gives one spelling across sources (lower case, no
-  vendor prefix, `.` and `_` as `-`, no snapshot date). The same key is
+  vendor prefix, `.` and `_` as `-`, no snapshot date). A four-digit tail
+  is a snapshot only when it reads as a month and a day
+  (`deepseek-v4-pro-0813`); Mistral's `-2604` and `-2508` are a year and
+  a month and two releases. A Claude named without its family ("Opus
+  5.5", on Terminal-Bench) is given it. Where a source lists one model,
+  effort and benchmark twice (a snapshot beside the plain name), the mean
+  counts (`distinct`), for the fit and the floor alike. Not done: Epoch's
+  `model_group` says `gpt-5.5-pre-release` is GPT-5.5 and folds thinking
+  budgets into their model; its ids are still read as they are. The same key is
   what a model name an agent offers is matched against. `labKey` does the
   same for who made the model.
 - Families (`families.ts`): the sources overlap. Terminal-Bench arrives
@@ -2073,6 +2094,10 @@ at the pick.
   better of the two.
 - An entry whose error is over `method.maxError` (twice the median), or
   that has none, is never picked.
+- With the leader in `avoid`, `frontier` counts down from the best model
+  that is not avoided: the best of the rest, where it used to be nothing
+  when the rest sat more than a step under the leader. With `costPull:
+  0` a model still stands with its cheaper effort.
 - `standings` runs the same pick many times and gives the share of each
   model at each effort: what a caller is shown before it picks is what
   it would get.
@@ -2130,7 +2155,8 @@ at the pick.
   `effort` or `template`, and not with `on`: the records are this
   machine's.
 - `.github/workflows/tiers.yaml` rebuilds the table weekly with
-  `script/tiers --strict`, which fails rather than write a table from
+  `script/tiers --strict` (a source's count is of the files that gave
+  results, BenchLM's pages and tau-bench's submissions each counted), which fails rather than write a table from
   fewer files of any source than the committed one was built from, and
   opens a pull request.
 

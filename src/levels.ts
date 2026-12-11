@@ -82,12 +82,14 @@ export function offersOf(file: TiersFile, caches: AgentCache[]): Offer[] {
   const known = new Set(file.entries.map((entry) => entry.model));
   const offers: Offer[] = [];
   for (const cache of caches) {
+    // An agent lists a model under two spellings (`default` and `opus`): the first stands. A
+    // plan and a reseller are two ways to the model and both stand, whichever is listed first.
     const seen = new Set<string>();
     for (const option of findConfigOption(cache.config, "model")?.options ?? []) {
       const model = tableModel(option, known);
-      // An agent lists a model under two spellings (`default` and `opus`): the first stands.
-      if (!model || seen.has(model)) continue;
-      seen.add(model);
+      const way = `${model}|${/(^|\/)openrouter\//.test(option.value)}`;
+      if (!model || seen.has(way)) continue;
+      seen.add(way);
       offers.push({
         agent: cache.agent,
         value: option.value,

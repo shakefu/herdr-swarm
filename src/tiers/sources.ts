@@ -5,7 +5,7 @@
  * (`--offline`) and a parser can be tested on a saved file.
  */
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
 import { NOT_MODELS, pinEffort } from "./efforts.ts";
@@ -132,6 +132,22 @@ async function download(url: string): Promise<Buffer> {
 
 const pause = (ms: number): Promise<void> => new Promise((done) => setTimeout(done, ms));
 
+/** A tau-bench submission id that is a file name and nothing else: the manifest is someone else's. */
+const tauId = (id: unknown): id is string =>
+  typeof id === "string" && /^[\w-][\w.-]*$/.test(id) && !id.includes("..");
+
+/**
+ * Remove the files of `folder` ending in `ending` that a refresh no longer
+ * lists: the cache is also what the build reads, and a benchmark its
+ * source has dropped must not be fitted from last month's file. A file
+ * that is listed and failed to download stays as it was.
+ */
+function prune(folder: string, ending: string, listed: ReadonlySet<string>): void {
+  for (const file of readdirSync(folder))
+    if (file.endsWith(ending) && !listed.has(file))
+      rmSync(path.join(folder, file), { force: true });
+}
+
 /**
  * Fetch every source into `cache`; `unzip` must be on the PATH. A source
  * that fails is reported and left as the cache has it: one site being
@@ -149,6 +165,8 @@ export async function fetchSources(cache: string): Promise<void> {
     epoch: async () => {
       const zip = path.join(cache, "epoch.zip");
       await save(zip, SOURCES.epoch.url);
+      // Into an empty folder: a benchmark Epoch no longer ships must not stay in the build.
+      rmSync(path.join(cache, "epoch"), { recursive: true, force: true });
       execFileSync("unzip", ["-oq", zip, "-d", dir("epoch")]);
     },
     benchlm: async () => {
@@ -174,8 +192,10 @@ export async function fetchSources(cache: string): Promise<void> {
             missed++;
           }
       };
+      const listedPages = new Set(slugs.map((slug) => `${slug}.md`));
       await Promise.all(Array.from({ length: 6 }, next));
       if (missed) console.error(`benchlm: ${missed} model pages not fetched`);
+      prune(pages, ".md", listedPages);
     },
     tbench: () => save(path.join(dir("tbench"), "leaderboard.html"), SOURCES.tbench.url),
     livebench: async () => {
@@ -194,6 +214,8 @@ export async function fetchSources(cache: string): Promise<void> {
           path.join(dir("livebench"), file),
           `${SOURCES.livebench.url}/data/${release}/${file}`,
         );
+      // The script names the effort each model was run at; the CSVs do not.
+      writeFileSync(path.join(dir("livebench"), "main.js"), bundle);
     },
     vals: async () => {
       const index = (await download(SOURCES.vals.url)).toString("utf8");
@@ -212,6 +234,7 @@ export async function fetchSources(cache: string): Promise<void> {
         }
         await pause(250);
       }
+      prune(dir("vals"), ".html", new Set([...slugs].map((slug) => `${slug}.html`)));
     },
     arena: async () => {
       // The dataset is Parquet; Hugging Face's viewer serves the same rows as JSON, a hundred at a time.
@@ -242,10 +265,10 @@ export async function fetchSources(cache: string): Promise<void> {
       const manifest = await download(`${SOURCES.tau.url}/manifest.json`);
       writeFileSync(path.join(dir("tau"), "manifest.json"), manifest);
       const { submissions } = JSON.parse(manifest.toString("utf8")) as { submissions?: string[] };
-      for (const id of submissions ?? []) {
-        if (!/^[\w.-]+$/.test(id)) continue;
+      const ids = (submissions ?? []).filter(tauId);
+      for (const id of ids)
         await save(path.join(dir("tau"), `${id}.json`), `${SOURCES.tau.url}/${id}/submission.json`);
-      }
+      prune(dir("tau"), ".json", new Set(["manifest.json", ...ids.map((id) => `${id}.json`)]));
     },
     vectara: () => save(path.join(dir("vectara"), "README.md"), SOURCES.vectara.url),
     mazur: () => save(path.join(dir("mazur"), "leaderboard.csv"), SOURCES.mazur.url),
@@ -309,6 +332,8 @@ const SCORE = [
   "Accuracy",
   "Accuracy mean",
   "Pass@1",
+  "Pass@1 score",
+  "Best score (across scorers)",
   "Mean score",
   "Best score",
   "Average score",
@@ -324,13 +349,17 @@ const COST = [
 ];
 
 /**
- * One Epoch benchmark file. Its `Model version` is `<model>_<effort>`. A
- * file is used when it has one of the `SCORE` columns and every value is a
+ * One Epoch benchmark file. Its `Model version` is `<model>_<effort>`. The
+ * score is in `column` (what Epoch's `benchmark_metadata.csv` names as the
+ * file's headline: GPQA Diamond, SWE-bench Verified and FrontierMath keep
+ * it under "Best score (across scorers)"), else in the first of `SCORE`
+ * the file has. A
+ * file is used when it has such a column and every value is a
  * share (0..1) or a percentage (0..100): a rating or a time horizon has no
  * logit. Of several rows for one model and effort (one per agent harness),
  * the best counts, with that row's cost.
  */
-export function parseEpoch(bench: string, text: string): Loaded {
+export function parseEpoch(bench: string, text: string, column?: string): Loaded {
   const loaded: Loaded = {
     observations: [],
     released: new Map(),
@@ -340,7 +369,7 @@ export function parseEpoch(bench: string, text: string): Loaded {
   const rows = parseCsv(text);
   const first = rows[0];
   if (!first || !("Model version" in first)) return loaded;
-  const scoreColumn = SCORE.find((c) => c in first);
+  const scoreColumn = column && column in first ? column : SCORE.find((c) => c in first);
   const costColumn = COST.find((c) => c in first);
   if (!scoreColumn) return loaded;
   const scores = rows.map((r) => number(r[scoreColumn])).filter((n) => n !== null);
@@ -366,6 +395,9 @@ export function parseEpoch(bench: string, text: string): Loaded {
   loaded.observations = [...best.values()];
   return loaded;
 }
+
+/** The efforts a leaderboard writes onto a model's name to list a second run of it. */
+const VARIANT_EFFORTS = new Set(["minimal", "low", "medium", "high", "xhigh", "max"]);
 
 /** Astro serialises a prop as `[type, value]`: 0 an object, 1 an array, else the value. */
 function revive(node: unknown): unknown {
@@ -431,23 +463,37 @@ export function parseVals(slug: string, html: string): Loaded {
       // Another island's props; the table is in one of the others.
     }
   }
+  // A model listed again with an effort on its name (`muse_spark_1_3` and `muse_spark_1_3_max`)
+  // is one model run twice: the second at that effort, and the first then not at its highest.
+  const keys = new Set(Object.keys(overall ?? {}).map(modelKey));
+  const variant = (key: string): { model: string; effort: string } | null => {
+    const at = key.lastIndexOf("-");
+    const effort = key.slice(at + 1);
+    return at > 0 && VARIANT_EFFORTS.has(effort) && keys.has(key.slice(0, at))
+      ? { model: key.slice(0, at), effort }
+      : null;
+  };
+  const varied = new Set([...keys].flatMap((key) => variant(key)?.model ?? []));
   for (const [id, value] of Object.entries(overall ?? {})) {
     if (!value || typeof value !== "object") continue;
     const result = value as Record<string, unknown>;
     if (typeof result["accuracy"] !== "number") continue;
-    const model = modelKey(id);
-    const stated = result["reasoning_effort"] ?? result["compute_effort"];
+    const named = variant(modelKey(id));
+    const model = named?.model ?? modelKey(id);
+    const stated = named?.effort ?? result["reasoning_effort"] ?? result["compute_effort"];
     const cost = result["cost_per_test"];
     const latency = result["latency"];
-    loaded.names.set(model, id.slice(id.indexOf("/") + 1));
+    if (!named || !loaded.names.has(model)) loaded.names.set(model, id.slice(id.indexOf("/") + 1));
     if (id.includes("/")) loaded.labs.set(model, labKey(id));
+    // Some pages give a number here (a sampling setting); only a named effort is one.
+    const effort =
+      typeof stated === "string" && EFFORTS.has(stated.toLowerCase())
+        ? stated.toLowerCase()
+        : "unknown";
     loaded.observations.push({
       model,
-      // Some pages give a number here (a sampling setting); only a named effort is one.
-      effort:
-        typeof stated === "string" && EFFORTS.has(stated.toLowerCase())
-          ? stated.toLowerCase()
-          : "unknown",
+      effort,
+      ...(effort === "unknown" && varied.has(model) ? { unpinned: true } : {}),
       bench: `vals:${slug}`,
       score: result["accuracy"] / 100,
       ...(typeof cost === "number" && cost > 0 ? { cost } : {}),
@@ -456,6 +502,12 @@ export function parseVals(slug: string, html: string): Loaded {
   }
   return loaded;
 }
+
+/**
+ * BenchLM benchmarks whose value is a count and not a percentage, with
+ * what it is out of: Bug Hunt Bench reports planted bugs fixed, of 105.
+ */
+const BENCHLM_TOTALS: Record<string, number> = { "bug-hunt-bench": 105 };
 
 /**
  * BenchLM's `models.json`, with its `benchmarks.json` for the direction of
@@ -504,7 +556,7 @@ export function parseBenchlm(models: string, benchmarks: string): Loaded {
           model,
           effort: "unknown",
           bench: `benchlm:${key}`,
-          score: value / 100,
+          score: value / (BENCHLM_TOTALS[key] ?? 100),
           key,
         });
       }
@@ -544,16 +596,20 @@ export function parseBenchlmEfforts(
     names: new Map(),
     labs: new Map(),
   };
-  const keys = new Map<string, Set<string>>();
+  const keys = new Map<string, Map<string, string>>();
+  const plain = (name: string): string => name.toLowerCase().replace(/[^a-z0-9]+/g, "");
   const listed = JSON.parse(benchmarks) as { items?: Array<Record<string, unknown>> };
   for (const item of Array.isArray(listed.items) ? listed.items : []) {
     const link = /\/benchmarks\/([^/?#]+)$/.exec(String(item["url"] ?? ""))?.[1];
     if (!link || typeof item["benchmarkKey"] !== "string") continue;
-    keys.set(link, (keys.get(link) ?? new Set()).add(item["benchmarkKey"]));
+    const own = keys.get(link) ?? new Map<string, string>();
+    keys.set(link, own.set(plain(String(item["name"] ?? "")), item["benchmarkKey"]));
   }
-  const keyOf = (link: string): string => {
+  // Versions of a benchmark share a link (Terminal-Bench 4.0 and 4.1): the heading says which.
+  const keyOf = (link: string, title: string): string => {
     const own = keys.get(link);
-    return own?.size === 1 ? ([...own][0] ?? link) : link;
+    if (!own) return link;
+    return own.get(plain(title)) ?? (own.size === 1 ? ([...own.values()][0] ?? link) : link);
   };
   const results: Array<Observation & { key: string }> = [];
   const range = new Map<string, [number, number]>();
@@ -563,10 +619,11 @@ export function parseBenchlmEfforts(
     if (!section) continue;
     const seen = new Set<string>();
     for (const table of section.split(/^### /m).slice(1)) {
-      const link = /^\[[^\]]*\]\(\/benchmarks\/([^)/?#]+)\)/.exec(table)?.[1];
-      if (!link || seen.has(link)) continue;
-      seen.add(link);
-      const key = keyOf(link);
+      const [, title, link] = /^\[([^\]]*)\]\(\/benchmarks\/([^)/?#]+)\)/.exec(table) ?? [];
+      if (!link) continue;
+      const key = keyOf(link, title ?? "");
+      if (seen.has(key)) continue;
+      seen.add(key);
       for (const line of table.split("\n")) {
         const cells = line.split("|").map((cell) => cell.trim());
         const effort = (cells[1] ?? "").toLowerCase();
@@ -579,7 +636,7 @@ export function parseBenchlmEfforts(
           model,
           effort,
           bench: `benchlm:${key}`,
-          score: Number(value) / 100,
+          score: Number(value) / (BENCHLM_TOTALS[key] ?? 100),
           ...(cost > 0 ? { cost } : {}),
           key,
         });
@@ -677,10 +734,13 @@ export function parseTbench(html: string): Loaded {
 /**
  * LiveBench's `table.csv` (a score out of 100 per category) with its
  * `llm_time.csv` (the seconds a model spent in its own calls per task of
- * the category; tool and retry time are not in it). An effort is written
- * onto the end of a model's name where there is one.
+ * the category; tool and retry time are not in it). The effort a model
+ * was run at is in the page's script, `script`, as `"<model>": {…, effort:
+ * "xhigh", …}` (all 68 models on 2026-12-11, most at `max`); an effort
+ * written onto the end of a model's name counts too. A model with neither
+ * is left `unknown`.
  */
-export function parseLivebench(table: string, times: string): Loaded {
+export function parseLivebench(table: string, times: string, script = ""): Loaded {
   const loaded: Loaded = {
     observations: [],
     released: new Map(),
@@ -688,6 +748,13 @@ export function parseLivebench(table: string, times: string): Loaded {
     labs: new Map(),
   };
   const seconds = new Map(parseCsv(times).map((r) => [r["model"] ?? "", r]));
+  const ran = new Map<string, string>();
+  for (const [, id, rest] of script.matchAll(
+    /"([^"{}]+)":\{displayName:"[^"]*"((?:[^{}]|\{[^{}]*\})*?)\}/g,
+  )) {
+    const effort = /\beffort:"([a-z]+)"/.exec(rest ?? "")?.[1];
+    if (id && effort && EFFORTS.has(effort) && effort !== "unknown") ran.set(id, effort);
+  }
   for (const row of parseCsv(table)) {
     const name = row["model"];
     if (!name) continue;
@@ -701,7 +768,7 @@ export function parseLivebench(table: string, times: string): Loaded {
       const latency = number(seconds.get(name)?.[category]);
       loaded.observations.push({
         model,
-        effort: stated ? tail : "unknown",
+        effort: stated ? tail : (ran.get(name) ?? "unknown"),
         bench: `livebench:${category}`,
         score: score / 100,
         ...(latency && latency > 0 ? { latency } : {}),
@@ -991,9 +1058,11 @@ export function loadSources(cache: string): Loaded & { files: Record<string, num
   const files: Record<string, number> = Object.fromEntries(
     Object.keys(SOURCES).map((name) => [name, 0]),
   );
-  const merge = (part: Loaded, source: string): void => {
+  // `count`: how many files `part` was read from. `--strict` compares the totals, so a part
+  // read from many (BenchLM's pages, tau-bench's submissions) says how many gave results.
+  const merge = (part: Loaded, source: string, count = 1): void => {
     if (!part.observations.length) return;
-    files[source] = (files[source] ?? 0) + 1;
+    files[source] = (files[source] ?? 0) + count;
     // An unstated effort is given the level the source ran at, where it says how it runs models.
     all.observations.push(
       ...part.observations.filter((o) => !NOT_MODELS.has(o.model)).map(pinEffort),
@@ -1003,10 +1072,23 @@ export function loadSources(cache: string): Loaded & { files: Record<string, num
     for (const [k, v] of part.labs) if (!all.labs.has(k)) all.labs.set(k, v);
   };
   const epoch = path.join(cache, "epoch");
+  // Epoch says which column of each file is its headline score.
+  const headline = new Map<string, string>();
+  const described = path.join(epoch, "benchmark_metadata.csv");
+  if (existsSync(described))
+    for (const r of parseCsv(readFileSync(described, "utf8")))
+      if (r["source_file"] && r["score_column"]) headline.set(r["source_file"], r["score_column"]);
   for (const file of existsSync(epoch) ? readdirSync(epoch).sort() : []) {
     if (!file.endsWith(".csv")) continue;
     const bench = file.slice(0, -4).replace(/_external$/, "");
-    merge(parseEpoch(`epoch:${bench}`, readFileSync(path.join(epoch, file), "utf8")), "epoch");
+    merge(
+      parseEpoch(
+        `epoch:${bench}`,
+        readFileSync(path.join(epoch, file), "utf8"),
+        headline.get(file),
+      ),
+      "epoch",
+    );
   }
   const metadata = path.join(epoch, "model_metadata.csv");
   if (existsSync(metadata))
@@ -1022,6 +1104,9 @@ export function loadSources(cache: string): Loaded & { files: Record<string, num
       parseLivebench(
         readFileSync(path.join(livebench, "table.csv"), "utf8"),
         readFileSync(path.join(livebench, "llm_time.csv"), "utf8"),
+        existsSync(path.join(livebench, "main.js"))
+          ? readFileSync(path.join(livebench, "main.js"), "utf8")
+          : "",
       ),
       "livebench",
     );
@@ -1034,15 +1119,17 @@ export function loadSources(cache: string): Loaded & { files: Record<string, num
     if (body !== null) merge(parse(body), source);
   };
   one("rebench", "index.html", parseRebench);
-  one("tau", "manifest.json", (manifest) => {
-    const { submissions } = JSON.parse(manifest) as { submissions?: string[] };
-    return mergeLoaded(
-      (submissions ?? []).flatMap((id) => {
-        const body = text("tau", `${id}.json`);
-        return body === null ? [] : [parseTau(body)];
-      }),
-    );
-  });
+  const manifest = text("tau", "manifest.json");
+  if (manifest !== null) {
+    const { submissions } = JSON.parse(manifest) as { submissions?: unknown[] };
+    // The same ids `fetchSources` took: the manifest is not ours, and an id is joined into a path.
+    const read = (submissions ?? []).filter(tauId).flatMap((id) => {
+      const body = text("tau", `${id}.json`);
+      const part = body === null ? null : parseTau(body);
+      return part?.observations.length ? [part] : [];
+    });
+    merge(mergeLoaded(read), "tau", read.length);
+  }
   one("simplebench", "leaderboard-data.js", parseSimplebench);
   one("openrouter", "leaderboard.json", parseOpenrouter);
   one("mazur", "leaderboard.csv", parseMazur);
@@ -1067,7 +1154,8 @@ export function loadSources(cache: string): Loaded & { files: Record<string, num
     const tabled = new Set(byEffort.observations.map((o) => `${o.model}|${o.bench}`));
     whole.observations = whole.observations.filter((o) => !tabled.has(`${o.model}|${o.bench}`));
     merge(whole, "benchlm");
-    merge(byEffort, "benchlm");
+    // One per model whose page gave a table: a page that goes missing shows in the count.
+    merge(byEffort, "benchlm", new Set(byEffort.observations.map((o) => o.model)).size);
   }
   const vals = path.join(cache, "vals");
   for (const file of existsSync(vals) ? readdirSync(vals).sort() : []) {

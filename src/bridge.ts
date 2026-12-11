@@ -127,7 +127,9 @@ export function swarmMcpServer(
   const vars: { name: string; value: string }[] = [];
   for (const name of MCP_ENV_KEYS) {
     const value = env[name];
-    if (value !== undefined && value !== "") vars.push({ name, value });
+    if (value === undefined || value === "") continue;
+    // The server starts in the agent's folder, not this one: a relative file would be another file.
+    vars.push({ name, value: name === "HERDR_SWARM_TIERS" ? path.resolve(value) : value });
   }
   vars.push({ name: "HERDR_SWARM_PARENT_PORT", value: String(port) });
   if (toolTimeoutSeconds !== undefined && toolTimeoutSeconds > 0) {

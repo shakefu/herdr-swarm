@@ -133,7 +133,30 @@ describe("levels", () => {
       ["kimi", "kimi-code/k3.1-pro", "kimi-k3-1-pro", true],
       ["opencode", "zai-coding-plan/glm-5.3", "glm-5-3", true],
       ["opencode", "openrouter/anthropic/claude-opus-5.5", "claude-opus-5-5", false],
+      ["opencode", "openrouter/zhipu/glm-5.3:free", "glm-5-3", false],
     ]);
+  });
+
+  it("keeps a plan's offer of a model that a reseller's offer is listed before", () => {
+    const first = cache(
+      "opencode",
+      [
+        ["openrouter/zhipu/glm-5.3", "OpenRouter/GLM 5.3"],
+        ["zai-coding-plan/glm-5.3", "Z.AI/GLM 5.3"],
+      ],
+      [],
+    );
+    const both = offersOf(file, [first]);
+    expect(both.map((o) => [o.value, o.direct])).toEqual([
+      ["openrouter/zhipu/glm-5.3", false],
+      ["zai-coding-plan/glm-5.3", true],
+    ]);
+    const random = seeded(2);
+    // The plan is what runs it, with resellers allowed or not.
+    for (const resellers of [false, true])
+      expect(pickRuns(file, both, { level: "cheap", resellers, random }).runs[0]).toMatchObject({
+        model: "zai-coding-plan/glm-5.3",
+      });
   });
 
   it("goes by the efforts an agent listed on the model itself, once it has run it", () => {
