@@ -63,6 +63,12 @@ describe("model names", () => {
     expect(modelKey("mistral-medium-2604")).toBe("mistral-medium-2604");
     expect(modelKey("mistral-medium-2508")).toBe("mistral-medium-2508");
     expect(modelKey("claude-haiku-4-5-20251001")).toBe("claude-haiku-4-5");
+    // A mode in brackets is part of the name, as where it is written with a hyphen; a plus is.
+    expect(modelKey("Claude Opus 4.5 (Thinking)")).toBe("claude-opus-4-5-thinking");
+    expect(modelKey("Claude Opus 4.5 (preview)")).toBe("claude-opus-4-5");
+    expect(modelKey("Command A+")).toBe(modelKey("command-a-plus"));
+    expect(modelKey("claude-5.2-fable")).toBe("claude-fable-5-2");
+    expect(unrunnable(modelKey("claude-5.2-mythos"))).toBe(true);
     // A provider path in front, a tag behind, a vendor with a colon.
     expect(modelKey("openrouter/anthropic/claude-opus-5.5")).toBe("claude-opus-5-5");
     expect(modelKey("deepseek-r1:free")).toBe("deepseek-r1");
@@ -1190,6 +1196,55 @@ describe("sources", () => {
       { model: "qwen3-8-max", effort: "unknown", bench: "vals:tb4", score: 0.3 },
     ]);
     expect(twice.names.get("muse-spark-1-3")).toBe("muse_spark_1_3");
+    // A model named `…-max` beside the one it is not a run of; shares, not percentages; and a
+    // setting given in words that are no effort here is not the highest setting either.
+    const odd = parseVals(
+      "tb",
+      island({
+        "openai/gpt-5.1-codex": { accuracy: 0.5 },
+        "openai/gpt-5.1-codex-max": { accuracy: 0.6, reasoning_effort: "off" },
+      }),
+    ).observations;
+    expect(odd).toEqual([
+      { model: "gpt-5-1-codex", effort: "unknown", bench: "vals:tb", score: 0.5 },
+      {
+        model: "gpt-5-1-codex-max",
+        effort: "unknown",
+        unpinned: true,
+        bench: "vals:tb",
+        score: 0.6,
+      },
+    ]);
+  });
+
+  it("does not take the end of a model's own name for an effort", () => {
+    expect(nameEffort("qwen4-max")).toEqual({ name: "qwen4-max", effort: "unknown" });
+    expect(nameEffort("gpt-5.1-codex-max")).toEqual({
+      name: "gpt-5.1-codex-max",
+      effort: "unknown",
+    });
+    expect(nameEffort("gpt-5.1-codex-max-high")).toEqual({
+      name: "gpt-5.1-codex-max",
+      effort: "high",
+    });
+    expect(nameEffort("claude-opus-5-5-max")).toEqual({ name: "claude-opus-5-5", effort: "max" });
+    // LiveBench: the script's word comes before a name's tail.
+    const lb = parseLivebench(
+      "model,coding\nqwen4-max,50\ngpt-6-astra-high,60\n",
+      "model,coding\n",
+      'x={"qwen4-max":{displayName:"Qwen4 Max",effort:"xhigh"}}',
+    ).observations;
+    expect(lb.map((o) => `${o.model}|${o.effort}`)).toEqual([
+      "qwen4-max|xhigh",
+      "gpt-6-astra|high",
+    ]);
+    // Epoch: a cell that is only a sign is empty, and a percent sign is a percentage however small.
+    expect(
+      parseEpoch("e", "Model version,Score\na_high,%\nb_high,0.5%\nc_high,0.8%").observations,
+    ).toEqual([
+      { model: "b", effort: "high", bench: "e", score: 0.005 },
+      { model: "c", effort: "high", bench: "e", score: 0.008 },
+    ]);
   });
 
   it("takes an effort off a name however a leaderboard writes it", () => {
@@ -1464,6 +1519,16 @@ describe("loadSources", () => {
       );
       const loaded = loadSources(cache);
       expect(loaded.released.get("alpha")).toBe("2026-02-02");
+      // A file that is not what its parser takes costs its source, not the build.
+      put("tau/manifest.json", "<html>502</html>");
+      put("openrouter/leaderboard.json", "<html>502</html>");
+      rmSync(path.join(cache, "benchlm", "benchmarks.json"));
+      const partly = loadSources(cache);
+      expect(partly.files).toMatchObject({ tau: 0, benchlm: 0, openrouter: 0 });
+      put("benchlm/benchmarks.json", {
+        items: [{ benchmarkKey: "b", name: "B", url: "x/benchmarks/b" }],
+      });
+      put("tau/manifest.json", { submissions: ["one", "two", "../../outside", "gone"] });
       expect(loaded.observations.map((o) => o.model).sort()).toEqual([
         "alpha",
         "alpha",

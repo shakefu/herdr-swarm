@@ -170,6 +170,8 @@ function prune(folder: string, ending: string, listed: ReadonlySet<string>): voi
  * build counts what it read of each and refuses to write a thin table.
  */
 export async function fetchSources(cache: string): Promise<void> {
+  // First of all: on a new checkout, or a CI runner, there is no cache to write the first file into.
+  mkdirSync(cache, { recursive: true });
   const dir = (name: string): string => {
     mkdirSync(path.join(cache, name), { recursive: true });
     return path.join(cache, name);
@@ -191,8 +193,16 @@ export async function fetchSources(cache: string): Promise<void> {
       renameSync(fresh, path.join(cache, "epoch"));
     },
     benchlm: async () => {
-      for (const file of ["models.json", "benchmarks.json"])
-        await save(path.join(dir("benchlm"), file), `${SOURCES.benchlm.url}/${file}`);
+      // Both, and both read, before either is kept: one new beside one old, or an error page
+      // in place of either, is not a pair the build can read.
+      const pair = await Promise.all(
+        ["models.json", "benchmarks.json"].map(async (file) => {
+          const body = await download(`${SOURCES.benchlm.url}/${file}`);
+          JSON.parse(body.toString("utf8"));
+          return [file, body] as const;
+        }),
+      );
+      for (const [file, body] of pair) writeFileSync(path.join(dir("benchlm"), file), body);
       // A page per model, for the results by effort that the JSON leaves out. Six at a time.
       const listed = JSON.parse(readFileSync(path.join(dir("benchlm"), "models.json"), "utf8")) as {
         items?: Array<{ slug?: unknown; releaseDate?: unknown }>;
@@ -296,7 +306,9 @@ export async function fetchSources(cache: string): Promise<void> {
           if (!page.rows?.length || all.length >= (page.num_rows_total ?? 0)) break;
           await pause(150);
         }
-        writeFileSync(path.join(dir("arena"), `${config}-${category}.json`), JSON.stringify(all));
+        // An answer with no rows is the server's trouble, not an empty board: the cache stays.
+        if (all.length)
+          writeFileSync(path.join(dir("arena"), `${config}-${category}.json`), JSON.stringify(all));
       }
     },
     rebench: () => save(path.join(dir("rebench"), "index.html"), SOURCES.rebench.url),
@@ -304,11 +316,19 @@ export async function fetchSources(cache: string): Promise<void> {
       save(path.join(dir("openrouter"), "leaderboard.json"), SOURCES.openrouter.url),
     tau: async () => {
       const manifest = await download(`${SOURCES.tau.url}/manifest.json`);
-      writeFileSync(path.join(dir("tau"), "manifest.json"), manifest);
+      // Read before it is kept: an error page in its place must not replace the last good one.
       const { submissions } = JSON.parse(manifest.toString("utf8")) as { submissions?: string[] };
+      writeFileSync(path.join(dir("tau"), "manifest.json"), manifest);
       const ids = (submissions ?? []).filter(tauId);
       for (const id of ids)
-        await save(path.join(dir("tau"), `${id}.json`), `${SOURCES.tau.url}/${id}/submission.json`);
+        try {
+          await save(
+            path.join(dir("tau"), `${id}.json`),
+            `${SOURCES.tau.url}/${id}/submission.json`,
+          );
+        } catch {
+          // One submission missing costs that one; the count says so.
+        }
       prune(dir("tau"), ".json", new Set(["manifest.json", ...ids.map((id) => `${id}.json`)]));
     },
     vectara: () => save(path.join(dir("vectara"), "README.md"), SOURCES.vectara.url),
@@ -362,8 +382,10 @@ export function parseCsv(text: string): Array<Record<string, string>> {
 }
 
 function number(text: string | undefined): number | null {
-  if (text === undefined || text.trim() === "") return null;
-  const n = Number(text.replace(/[$,%]/g, ""));
+  // A cell that is only a sign (`%`, `$`) is empty, not zero.
+  const digits = (text ?? "").replace(/[$,%]/g, "").trim();
+  if (digits === "") return null;
+  const n = Number(digits);
   return Number.isFinite(n) ? n : null;
 }
 
@@ -439,7 +461,9 @@ export function parseEpoch(
   const scores = rows.map((r) => number(r[scoreColumn])).filter((n) => n !== null);
   const top = Math.max(...scores);
   if (!scores.length || Math.min(...scores) < 0 || top > 100) return loaded;
-  const scale = top <= 1 ? 1 : 100;
+  // Values written with a percent sign are percentages however small: a hard benchmark where
+  // every model is under 1% is not one where they score 50% and 80%.
+  const scale = top <= 1 && !rows.some((r) => (r[scoreColumn] ?? "").includes("%")) ? 1 : 100;
   const best = new Map<string, Observation>();
   for (const r of rows) {
     const version = r["Model version"];
@@ -461,6 +485,9 @@ export function parseEpoch(
   loaded.observations = [...best.values()];
   return loaded;
 }
+
+/** Models whose own name ends in `-max`, which a leaderboard would otherwise read as an effort. */
+export const NAMED_MAX = /(?:qwen[\w.-]*|codex|drex)[-_]max$/i;
 
 /** The efforts a leaderboard writes onto a model's name to list a second run of it. */
 const VARIANT_EFFORTS = new Set(["minimal", "low", "medium", "high", "xhigh", "max"]);
@@ -546,11 +573,20 @@ export function parseVals(slug: string, html: string): Loaded {
   const variant = (key: string): { model: string; effort: string } | null => {
     const at = key.lastIndexOf("-");
     const effort = key.slice(at + 1);
-    return at > 0 && VARIANT_EFFORTS.has(effort) && keys.has(key.slice(0, at))
+    return at > 0 &&
+      VARIANT_EFFORTS.has(effort) &&
+      keys.has(key.slice(0, at)) &&
+      !NAMED_MAX.test(key)
       ? { model: key.slice(0, at), effort }
       : null;
   };
   const varied = new Set([...keys].flatMap((key) => variant(key)?.model ?? []));
+  // A percentage on every page seen; a page of shares would have none over 1.
+  const accuracies = Object.values(overall ?? {}).flatMap((value) => {
+    const accuracy = (value as Record<string, unknown> | null)?.["accuracy"];
+    return typeof accuracy === "number" ? [accuracy] : [];
+  });
+  const scale = accuracies.length && Math.max(...accuracies) <= 1 ? 1 : 100;
   for (const [id, value] of Object.entries(overall ?? {})) {
     if (!value || typeof value !== "object") continue;
     const result = value as Record<string, unknown>;
@@ -567,12 +603,15 @@ export function parseVals(slug: string, html: string): Loaded {
       typeof stated === "string" && EFFORTS.has(stated.toLowerCase())
         ? stated.toLowerCase()
         : "unknown";
+    // A setting the page does give, in words that are no effort here (`off`, `default`), is
+    // not the highest setting either.
+    const other = typeof stated === "string" && Number.isNaN(Number(stated));
     loaded.observations.push({
       model,
       effort,
-      ...(effort === "unknown" && varied.has(model) ? { unpinned: true } : {}),
+      ...(effort === "unknown" && (varied.has(model) || other) ? { unpinned: true } : {}),
       bench: `vals:${slug}`,
-      score: result["accuracy"] / 100,
+      score: result["accuracy"] / scale,
       ...(typeof cost === "number" && cost > 0 ? { cost } : {}),
       ...(typeof latency === "number" && latency > 0 ? { latency } : {}),
     });
@@ -678,7 +717,7 @@ export function parseBenchlmEfforts(
   const plain = (name: string): string => name.toLowerCase().replace(/[^a-z0-9]+/g, "");
   const listed = JSON.parse(benchmarks) as { items?: Array<Record<string, unknown>> };
   for (const item of Array.isArray(listed.items) ? listed.items : []) {
-    const link = /\/benchmarks\/([^/?#]+)$/.exec(String(item["url"] ?? ""))?.[1];
+    const link = /\/benchmarks\/([^/?#]+)\/?$/.exec(String(item["url"] ?? ""))?.[1];
     if (!link || typeof item["benchmarkKey"] !== "string") continue;
     const own = keys.get(link) ?? new Map<string, string>();
     keys.set(link, own.set(plain(String(item["name"] ?? "")), item["benchmarkKey"]));
@@ -779,6 +818,7 @@ export function parseTbench(html: string): Loaded {
   }
   const best = new Map<string, Observation>();
   for (const row of Array.isArray(rows) ? rows : []) {
+    if (!row || typeof row !== "object") continue;
     const { metadata, metrics } = row as {
       metadata?: Record<string, unknown>;
       metrics?: Record<string, unknown>;
@@ -846,7 +886,9 @@ export function parseLivebench(table: string, times: string, script = ""): Loade
     const name = row["model"];
     if (!name) continue;
     const tail = name.slice(name.lastIndexOf("-") + 1).toLowerCase();
-    const stated = EFFORTS.has(tail) && tail !== "unknown";
+    // What the script says the model ran at comes first; a name's own `-max` is no effort.
+    const stated =
+      EFFORTS.has(tail) && tail !== "unknown" && !ran.has(name) && !NAMED_MAX.test(name);
     const model = modelKey(stated ? name.slice(0, name.lastIndexOf("-")) : name);
     loaded.names.set(model, stated ? name.slice(0, name.lastIndexOf("-")) : name);
     for (const [category, value] of Object.entries(row)) {
@@ -873,6 +915,8 @@ export function parseLivebench(table: string, times: string, script = ""): Loade
 export function nameEffort(name: string): { name: string; effort: string } {
   const match = /^(.*?)(?:\s*[[(]([A-Za-z]+)[\])]|-([a-z]+))$/.exec(name.trim());
   const effort = (match?.[2] ?? match?.[3] ?? "").toLowerCase();
+  // `-max` is the end of some models' own names: `qwen4-max` is not Qwen4 at max.
+  if (match?.[3] && NAMED_MAX.test(name.trim())) return { name: name.trim(), effort: "unknown" };
   return match && EFFORTS.has(effort) && effort !== "unknown"
     ? { name: (match[1] ?? "").trim(), effort }
     : { name: name.trim(), effort: "unknown" };
@@ -1162,6 +1206,29 @@ export function loadSources(cache: string): Loaded & { files: Record<string, num
     for (const [k, v] of part.names) if (!all.names.has(k)) all.names.set(k, v);
     for (const [k, v] of part.labs) if (!all.labs.has(k)) all.labs.set(k, v);
   };
+  const text = (...parts: string[]): string | null => {
+    const file = path.join(cache, ...parts);
+    return existsSync(file) ? readFileSync(file, "utf8") : null;
+  };
+  /**
+   * A source's part of the cache, read. A file that is not what its parser takes (an error
+   * page kept in its place, half of a pair) costs that source and is said; it does not stop
+   * the build, which counts what it read of each.
+   */
+  const reading = (source: string, read: () => void): void => {
+    try {
+      read();
+    } catch (error) {
+      console.error(
+        `skip ${source}: its cache cannot be read (${error instanceof Error ? error.message : String(error)})`,
+      );
+    }
+  };
+  const one = (source: string, file: string, parse: (text: string) => Loaded): void =>
+    reading(source, () => {
+      const body = text(source, file);
+      if (body !== null) merge(parse(body), source);
+    });
   const epoch = path.join(cache, "epoch");
   // Epoch says which column of each file is its headline score.
   const headline = new Map<string, string>();
@@ -1193,51 +1260,45 @@ export function loadSources(cache: string): Loaded & { files: Record<string, num
   for (const file of existsSync(epoch) ? readdirSync(epoch).sort() : []) {
     if (!file.endsWith(".csv")) continue;
     const bench = file.slice(0, -4).replace(/_external$/, "");
-    merge(
-      parseEpoch(
-        `epoch:${bench}`,
-        readFileSync(path.join(epoch, file), "utf8"),
-        headline.get(file),
-        groups,
+    reading("epoch", () =>
+      merge(
+        parseEpoch(
+          `epoch:${bench}`,
+          readFileSync(path.join(epoch, file), "utf8"),
+          headline.get(file),
+          groups,
+        ),
+        "epoch",
       ),
-      "epoch",
     );
   }
   for (const [model, date] of dated) if (!all.released.has(model)) all.released.set(model, date);
-  const tbench = path.join(cache, "tbench", "leaderboard.html");
-  if (existsSync(tbench)) merge(parseTbench(readFileSync(tbench, "utf8")), "tbench");
-  const livebench = path.join(cache, "livebench");
-  if (existsSync(path.join(livebench, "table.csv")))
-    merge(
-      parseLivebench(
-        readFileSync(path.join(livebench, "table.csv"), "utf8"),
-        readFileSync(path.join(livebench, "llm_time.csv"), "utf8"),
-        existsSync(path.join(livebench, "main.js"))
-          ? readFileSync(path.join(livebench, "main.js"), "utf8")
-          : "",
-      ),
-      "livebench",
-    );
-  const text = (...parts: string[]): string | null => {
-    const file = path.join(cache, ...parts);
-    return existsSync(file) ? readFileSync(file, "utf8") : null;
-  };
-  const one = (source: string, file: string, parse: (text: string) => Loaded): void => {
-    const body = text(source, file);
-    if (body !== null) merge(parse(body), source);
-  };
+  one("tbench", "leaderboard.html", parseTbench);
+  reading("livebench", () => {
+    const table = text("livebench", "table.csv");
+    if (table !== null)
+      merge(
+        parseLivebench(
+          table,
+          text("livebench", "llm_time.csv") ?? "",
+          text("livebench", "main.js") ?? "",
+        ),
+        "livebench",
+      );
+  });
   one("rebench", "index.html", parseRebench);
   const manifest = text("tau", "manifest.json");
-  if (manifest !== null) {
-    const { submissions } = JSON.parse(manifest) as { submissions?: unknown[] };
-    // The same ids `fetchSources` took: the manifest is not ours, and an id is joined into a path.
-    const read = (submissions ?? []).filter(tauId).flatMap((id) => {
-      const body = text("tau", `${id}.json`);
-      const part = body === null ? null : parseTau(body);
-      return part?.observations.length ? [part] : [];
+  if (manifest !== null)
+    reading("tau", () => {
+      const { submissions } = JSON.parse(manifest) as { submissions?: unknown[] };
+      // The same ids `fetchSources` took: the manifest is not ours, and an id is joined into a path.
+      const read = (submissions ?? []).filter(tauId).flatMap((id) => {
+        const body = text("tau", `${id}.json`);
+        const part = body === null ? null : parseTau(body);
+        return part?.observations.length ? [part] : [];
+      });
+      merge(mergeLoaded(read), "tau", read.length);
     });
-    merge(mergeLoaded(read), "tau", read.length);
-  }
   one("simplebench", "leaderboard-data.js", parseSimplebench);
   one("openrouter", "leaderboard.json", parseOpenrouter);
   one("mazur", "leaderboard.csv", parseMazur);
@@ -1245,31 +1306,37 @@ export function loadSources(cache: string): Loaded & { files: Record<string, num
   for (const [config, category] of ARENA)
     one("arena", `${config}-${category}.json`, (body) => parseArena(config, category, body));
   const benchlm = path.join(cache, "benchlm");
-  if (existsSync(path.join(benchlm, "models.json"))) {
-    const benchmarks = readFileSync(path.join(benchlm, "benchmarks.json"), "utf8");
-    const whole = parseBenchlm(readFileSync(path.join(benchlm, "models.json"), "utf8"), benchmarks);
-    const pages = path.join(benchlm, "models");
-    const byEffort = parseBenchlmEfforts(
-      (existsSync(pages) ? readdirSync(pages).sort() : [])
-        .filter((file) => file.endsWith(".md"))
-        .map((file) => ({
-          slug: file.slice(0, -3),
-          text: readFileSync(path.join(pages, file), "utf8"),
-        })),
-      benchmarks,
-    );
-    // The JSON's value for a benchmark is one of the efforts a table lists, with the effort left off.
-    const tabled = new Set(byEffort.observations.map((o) => `${o.model}|${o.bench}`));
-    whole.observations = whole.observations.filter((o) => !tabled.has(`${o.model}|${o.bench}`));
-    merge(whole, "benchlm");
-    // One per model whose page gave a table: a page that goes missing shows in the count.
-    merge(byEffort, "benchlm", new Set(byEffort.observations.map((o) => o.model)).size);
-  }
+  if (existsSync(path.join(benchlm, "models.json")))
+    reading("benchlm", () => {
+      const benchmarks = readFileSync(path.join(benchlm, "benchmarks.json"), "utf8");
+      const whole = parseBenchlm(
+        readFileSync(path.join(benchlm, "models.json"), "utf8"),
+        benchmarks,
+      );
+      const pages = path.join(benchlm, "models");
+      const byEffort = parseBenchlmEfforts(
+        (existsSync(pages) ? readdirSync(pages).sort() : [])
+          .filter((file) => file.endsWith(".md"))
+          .map((file) => ({
+            slug: file.slice(0, -3),
+            text: readFileSync(path.join(pages, file), "utf8"),
+          })),
+        benchmarks,
+      );
+      // The JSON's value for a benchmark is one of the efforts a table lists, with the effort left off.
+      const tabled = new Set(byEffort.observations.map((o) => `${o.model}|${o.bench}`));
+      whole.observations = whole.observations.filter((o) => !tabled.has(`${o.model}|${o.bench}`));
+      merge(whole, "benchlm");
+      // One per model whose page gave a table: a page that goes missing shows in the count.
+      merge(byEffort, "benchlm", new Set(byEffort.observations.map((o) => o.model)).size);
+    });
   const vals = path.join(cache, "vals");
   for (const file of existsSync(vals) ? readdirSync(vals).sort() : []) {
     const slug = file.replace(/\.html$/, "");
     if (!file.endsWith(".html") || VALS_SKIP.test(slug)) continue;
-    merge(parseVals(slug, readFileSync(path.join(vals, file), "utf8")), "vals");
+    reading("vals", () =>
+      merge(parseVals(slug, readFileSync(path.join(vals, file), "utf8")), "vals"),
+    );
   }
   return { ...all, files };
 }

@@ -1924,6 +1924,12 @@ picks from it.
   the source no longer lists (an Epoch benchmark, a Vals page, a BenchLM
   model page, a tau-bench submission): the cache is what the build reads,
   and a dropped benchmark must not be fitted from last month's file.
+  An index that lists nothing, or an archive with no files, is a fetch
+  that failed and leaves the cache alone; so does a JSON file that does
+  not parse, and one of a pair without the other. A source whose cache
+  cannot be read is skipped and said, not a crash. The cache folder is
+  made first: on a new checkout Epoch, the first source, had nowhere to
+  write and was dropped, which is every run of the weekly workflow.
   Epoch's `benchmark_metadata.csv` names each file's headline column;
   twenty files, GPQA Diamond and SWE-bench Verified among them, keep it
   under a header that was not read at first.
@@ -1953,7 +1959,10 @@ picks from it.
   is a snapshot only when it reads as a month and a day
   (`deepseek-v4-pro-0813`); Mistral's `-2604` and `-2508` are a year and
   a month and two releases. A Claude named without its family ("Opus
-  5.5", on Terminal-Bench) is given it. Where a source lists one model,
+  5.5", on Terminal-Bench) is given it. `-max` is the end of some
+  models' own names (`qwen4-max`, `gpt-5.1-codex-max`) and is not read
+  as an effort there; "(Thinking)" in brackets is the `-thinking` the
+  other sources write. Where a source lists one model,
   effort and benchmark twice (a snapshot beside the plain name), the mean
   counts (`distinct`), for the fit and the floor alike. Epoch's
   `model_metadata.csv` says which model a version is, and it is taken

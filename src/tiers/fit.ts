@@ -72,7 +72,11 @@ export function modelKey(name: string): string {
       .replace(/^.*\//, "")
       .replace(/:(free|thinking|tee|beta|extended|nitro|online|floor)$/, "")
       .replace(/^[^:]*:\s*/, "")
+      // A mode in brackets is the model's name where the sources also write it with a hyphen
+      // (`claude-opus-4-5-thinking`); any other bracket is a note.
+      .replace(/\(\s*(?:extended\s+)?thinking\s*\)/g, "-thinking")
       .replace(/\(.*?\)/g, "")
+      .replace(/\+/g, "-plus")
       .trim()
       .replace(/[._\s]+/g, "-")
       .replace(/-(20\d\d-?\d\d-?\d\d|(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01]))$/, "")
@@ -80,7 +84,7 @@ export function modelKey(name: string): string {
       .replace(/^-|-$/g, "")
       .replace(/^(opus|sonnet|haiku|fable|mythos)-(?=\d)/, "claude-$1-")
       // One model under two orders or spellings: `claude-4-1-opus`, `kimi-3-1-pro`, `deepseek-v3p2`.
-      .replace(/^claude-(\d+(?:-\d+)?)-(opus|sonnet|haiku)\b/, "claude-$2-$1")
+      .replace(/^claude-(\d+(?:-\d+)?)-(opus|sonnet|haiku|fable|mythos)\b/, "claude-$2-$1")
       .replace(/^kimi-(?=\d)/, "kimi-k")
       .replace(/^doubao-(?=seed-)/, "")
       .replace(/(\d)p(\d)/g, "$1-$2")
