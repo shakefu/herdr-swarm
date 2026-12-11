@@ -1,4 +1,4 @@
-import { mkdirSync, realpathSync, writeFileSync } from "node:fs";
+import { mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { Client } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
@@ -326,6 +326,32 @@ describe("herdr-swarm mcp", () => {
     expect(text(await call("spawn", { agent: "fake", fast: true }))).toContain("go with level");
     const none = await call("spawn", { level: "frontier", agent: "nobody" });
     expect(text(none)).toContain("no model at level frontier can be run by nobody");
+
+    // An agent marked out of tokens is left out of picks until its mark ends.
+    const limits = path.join(fake.home, ".herdr", "swarm", "limits");
+    mkdirSync(limits, { recursive: true });
+    const until = Date.now() + 60_000;
+    writeFileSync(
+      path.join(limits, "fake.json"),
+      JSON.stringify([
+        { agent: "fake", scope: null, at: Date.now(), until, message: "usage limit" },
+      ]),
+    );
+    const out = (await call("pick_models", { level: "cheap", count: 2 })).structuredContent;
+    expect(out).toMatchObject({
+      picks: [],
+      short: 2,
+      outOfTokens: [{ agent: "fake", scope: null, until }],
+    });
+    const refused = await call("spawn", { level: "cheap" });
+    expect(refused.isError).toBe(true);
+    expect(text(refused)).toContain("out of tokens: fake until");
+    // By name it still starts: the mark only steers picks.
+    rmSync(path.join(limits, "fake.json"));
+    expect(
+      ((await call("pick_models", { level: "cheap" })).structuredContent as { picks: object[] })
+        .picks,
+    ).toHaveLength(1);
   }, 30_000);
 
   it("spawns on a model and an effort, and reads and sets them with set_config", async () => {

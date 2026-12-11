@@ -102,6 +102,10 @@
   the model match, the effort set, picks and the listing. The `spawn`
   tool's `level` and `pick_models` are in `mcp.test.ts`, against a table
   of the fake agent's models (`HERDR_SWARM_TIERS`).
+- `limits.test.ts`: `src/limits.ts`: the texts read as a limit, the
+  reset times, the marks in a temp `HOME`. The bridge writing and
+  clearing a mark is in `bridge.test.ts`, picks skipping one in
+  `mcp.test.ts`.
 - `tiers.test.ts`: `src/tiers`: model and lab keys, the factor fit on
   tables with holes, errors wider on fewer results, benchmark families, cost per passed
   task, similarity, picks by level on a

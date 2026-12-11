@@ -93,6 +93,8 @@ change under `mods/`, run `script/check-mods`. See `mods/AGENTS.md`.
 - `~/.herdr/swarm/agents/<agent>.json`: what each registry agent offered
   at its last session start (models, efforts, modes), written by every
   bridge and read by `mcp.ts` and `mods/acp-new`.
+- `~/.herdr/swarm/limits/<agent>.json`: the marks of an agent that is
+  out of tokens, written by its bridges and read by picks by level.
 - `~/.herdr/swarm/repo`: this repo's path, written by `script/install`.
 
 ## Navigation

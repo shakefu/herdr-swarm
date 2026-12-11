@@ -11,7 +11,15 @@ import * as z from "zod";
 import { delegate, delegateCancel, delegateWait, listRemotes, loadRemotes } from "./a2a-client.ts";
 import { cachedValues, listAgents, readAgentCache } from "./agents.ts";
 import { hcMachines, hcTemplates } from "./hc.ts";
-import { loadTiers, localOffers, pickForSpawn, pickHere, runnable, type Run } from "./levels.ts";
+import {
+  loadTiers,
+  localLimits,
+  localOffers,
+  pickForSpawn,
+  pickHere,
+  runnable,
+  type Run,
+} from "./levels.ts";
 import { remotesFile } from "./paths.ts";
 import { shepherdLines } from "./rules.ts";
 import { LEVELS, type LevelName } from "./tiers/select.ts";
@@ -177,6 +185,12 @@ function spawnSchema(supervise: boolean) {
       .describe(
         "With level (not frontier): prefer the quicker of the models over the bar; price still counts.",
       ),
+    strict: z
+      .boolean()
+      .optional()
+      .describe(
+        "With level and avoid: fail rather than start a model like one to avoid, when no unlike model is left. Default false: one is started and warnings says so.",
+      ),
     resellers: z
       .boolean()
       .optional()
@@ -340,7 +354,7 @@ export async function buildGuide(
     "These tools run other coding agents as sub-agents, each in its own terminal.",
     "Workflow: spawn returns at once with the child's terminal; wait blocks until its turn ends, a permission is pending, it exits, or the timeout, and returns the reply; read gives the transcript; prompt sends a follow-up; kill ends it. list shows the swarm.",
     'With permissions "parent", wait returns pendingPermissions: answer each with answer_permission. show: true opens a Herdr tab for the child.',
-    "spawn with level in place of agent, model and effort picks them for you: frontier (the best model that can be run here, whatever it costs), strong, standard or cheap (at least that good; the cheaper models over the bar are the likelier, and the pick moves between the agents and plans here), or weak (under the floor of what is worth running as a coding agent). Say what the work needs, not which model: frontier for the hardest design and debugging, strong for most implementation, standard for routine edits and reviews of small changes, cheap for mechanical work. avoid takes models to pick unlike (a review is worth more from another lab's model than from the author's kin), and pick_models gives several unlike models at once. The result's picked names the agent, model and effort.",
+    "spawn with level in place of agent, model and effort picks them for you: frontier (the best model that can be run here, whatever it costs), strong, standard or cheap (at least that good; the cheaper models over the bar are the likelier, and the pick moves between the agents and plans here), or weak (under the floor of what is worth running as a coding agent). Say what the work needs, not which model: frontier for the hardest design and debugging, strong for most implementation, standard for routine edits and reviews of small changes, cheap for mechanical work. avoid takes models to pick unlike (a review is worth more from another lab's model than from the author's kin), and pick_models gives several unlike models at once. The result's picked names the agent, model and effort. An agent whose plan ran out of tokens is left out of picks until it resets: when a sub-agent ends in an error that says it is out of tokens or rate limited, spawn the task again by level and it lands elsewhere.",
     "spawn takes model and effort for a registry agent: the values each agent offered at its last start are listed with it below (none are listed for an agent that has not run here yet). set_config changes them on a running bridge, and without value shows what the agent offers and runs on. A template's command picks its own model, and an A2A remote exposes none.",
     `prompt, wait, read, cancel, kill, answer_permission, set_config, keys, answer_menu and command reach only your own swarm: the terminals you spawned${shepherd ? ", what was started under them and the members you adopted" : " and what was started under them"}. Any other terminal is refused; list still shows them all.`,
     "A terminal another supervisor drives is refused by prompt, cancel, answer_permission, keys, answer_menu and command, even one you spawned; read, wait and kill still work. Tell the user when that holds up your work.",
@@ -413,7 +427,7 @@ export function createServer(instructions: string, opts: ServerOptions = {}): Mc
         "Start an agent (under a herdr-swarm bridge) or an hc template in a new terminal under yours. Returns at once with the terminal; use wait to collect the result. Children end with your terminal unless outlive is true.",
       inputSchema: spawnSchema(supervise),
     },
-    tool(async ({ level, avoid, fast, resellers, ...given }) => {
+    tool(async ({ level, avoid, fast, resellers, strict, ...given }) => {
       let args = given;
       let picked: (Run & { level: LevelName }) | undefined;
       let warnings: string[] = [];
@@ -429,6 +443,7 @@ export function createServer(instructions: string, opts: ServerOptions = {}): Mc
           ...(avoid ? { avoid } : {}),
           ...(fast ? { fast } : {}),
           ...(resellers ? { resellers } : {}),
+          ...(strict ? { strict } : {}),
           ...(given.agent ? { agent: given.agent } : {}),
         });
         picked = { ...pick.run, level: pick.level };
@@ -439,8 +454,8 @@ export function createServer(instructions: string, opts: ServerOptions = {}): Mc
           model: pick.run.model,
           ...(pick.run.effort ? { effort: pick.run.effort } : {}),
         };
-      } else if (avoid || fast || resellers) {
-        throw new Error("avoid, fast and resellers go with level");
+      } else if (avoid || fast || resellers || strict) {
+        throw new Error("avoid, fast, resellers and strict go with level");
       }
       const cwd = args.cwd ? path.resolve(process.cwd(), args.cwd) : undefined;
       // A shepherd in parent mode answers its children's permissions; a template's command sets its own.
@@ -467,7 +482,7 @@ export function createServer(instructions: string, opts: ServerOptions = {}): Mc
     {
       title: "Pick models at a level",
       description:
-        "Pick count models at a level without starting anything: for several reviewers that must differ, or to see what a level gives here before you spawn. Returns {level, picks, short, avoidIgnored, alikeRepeated}. Each pick has agent, model and effort, which you pass to spawn as they are (leave effort out when it is null: that agent has none), and key (the model's name in the benchmark table, for avoid), name, lab, ability (higher is better; the frontier is about 1.6 and the floor about 0.1), error (its standard error), cost (what a task costs in tokens at list price, against the median model's: 0.2 is a fifth; on a plan, read it as how fast the plan's allowance goes; null when unknown) and measuredAt (the effort the benchmarks ran it at; unknown means they did not say, and effort is then the level the model's API uses when none is asked for, set explicitly). The picks differ from each other and from avoid by lab while such models last, then repeat a lab rather than come up short: alikeRepeated says two picks are alike, avoidIgnored that one is like a model to avoid (check both before a review that needs another view), and short is how many fewer than count there are because the level holds no more models that can be run here at all. frontier with a count gives the models nearest the top, one per lab while they last; weak gives models under the floor, the cheaper likelier. A pick is a draw, so two calls differ.",
+        "Pick count models at a level without starting anything: for several reviewers that must differ, or to see what a level gives here before you spawn. Returns {level, picks, short, avoidIgnored, alikeRepeated}. Each pick has agent, model and effort, which you pass to spawn as they are (leave effort out when it is null: that agent has none), and key (the model's name in the benchmark table, for avoid), name, lab, ability (higher is better; the frontier is about 1.6 and the floor about 0.1), error (its standard error), cost (what a task costs in tokens at list price, against the median model's: 0.2 is a fifth; on a plan, read it as how fast the plan's allowance goes; null when unknown) and measuredAt (the effort the benchmarks ran it at; unknown means they did not say, and effort is then the level the model's API uses when none is asked for, set explicitly). The picks differ from each other and from avoid by lab while such models last, then repeat a lab rather than come up short: alikeRepeated says two picks are alike, avoidIgnored that one is like a model to avoid (check both before a review that needs another view), and short is how many fewer than count there are because the level holds no more models that can be run here at all. frontier with a count gives the models nearest the top, one per lab while they last; weak gives models under the floor, the cheaper likelier. An agent that ran out of tokens, or was rate limited, is left out until its limit resets (outOfTokens lists those, with until in ms since the epoch, when there are any). A pick is a draw, so two calls differ.",
       inputSchema: z.object({
         level: z
           .enum(LEVELS)
@@ -489,12 +504,17 @@ export function createServer(instructions: string, opts: ServerOptions = {}): Mc
           .boolean()
           .optional()
           .describe("Also models reached through a reseller, paid by the token (default false)."),
+        strict: z
+          .boolean()
+          .optional()
+          .describe("With avoid: no pick like a model to avoid; fewer picks instead (short)."),
         agent: z.string().optional().describe("Only this agent's models."),
       }),
     },
     tool(async (args) => {
       const { runs, level, ...rest } = pickHere(args);
-      return { level, picks: runs, ...rest };
+      const outOfTokens = localLimits().map(({ agent, scope, until }) => ({ agent, scope, until }));
+      return { level, picks: runs, ...rest, ...(outOfTokens.length ? { outOfTokens } : {}) };
     }),
   );
 

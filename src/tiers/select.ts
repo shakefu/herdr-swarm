@@ -39,6 +39,8 @@ export interface Request {
   count?: number;
   /** Model names to pick unlike: "not the one that wrote this". */
   avoid?: string[];
+  /** With `avoid`: never a model like one of those, where the default is to prefer unlike ones. */
+  strict?: boolean;
   /** Which entries can be run here (an agent offers the model, its plan has tokens). Default: all. */
   available?: (entry: TierEntry) => boolean;
   /**
@@ -274,7 +276,10 @@ export function select(file: TiersFile, request: Request): Selection {
   /** How like the closest of `others` an entry is: under `ALIKE` it brings something different. */
   const closest = (entry: TierEntry, others: typeof references): number =>
     others.reduce((most, other) => Math.max(most, like(entry, other)), -1);
-  let pool = [...byModel.values()].filter((c) => !avoided.has(c.entry.model));
+  let pool = [...byModel.values()].filter(
+    (c) =>
+      !avoided.has(c.entry.model) && !(request.strict && closest(c.entry, references) >= ALIKE),
+  );
   const picks: TierEntry[] = [];
   let avoidIgnored = false;
   let alikeRepeated = false;

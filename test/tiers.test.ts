@@ -425,6 +425,17 @@ describe("select", () => {
     expect(at["lucky@unknown"]).toEqual([null, false]);
   });
 
+  it("with strict, never picks a model like one to avoid", () => {
+    const random = seeded(6);
+    // alpha-mini is alpha-2's kin: preferred against, and still picked when the others are used up.
+    const loose = select(file, { level: 2, count: 4, avoid: ["alpha-2"], random });
+    expect(loose.picks.map((e) => e.model)).toContain("alpha-mini");
+    expect(loose.avoidIgnored).toBe(true);
+    const strict = select(file, { level: 2, count: 4, avoid: ["alpha-2"], strict: true, random });
+    expect(strict.picks.map((e) => e.model).sort()).toEqual(["beta-2", "gamma-2"]);
+    expect(strict).toMatchObject({ short: 2, avoidIgnored: false });
+  });
+
   it("stands a model with its cheapest entry that clears", () => {
     const efforts = standings(file, { level: 2, random: seeded(2) }, 800);
     expect(efforts.find((s) => s.model === "beta-2")).toMatchObject({ effort: "low", cost: 0.5 });

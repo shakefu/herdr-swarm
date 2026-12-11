@@ -1,0 +1,155 @@
+/**
+ * Agents that are out of tokens. A bridge whose agent says its plan's
+ * allowance is spent, or that it is being rate limited, writes a mark:
+ * `~/.herdr/swarm/limits/<agent>.json`. A pick by level leaves a marked
+ * agent out until the mark runs out, which is what lets the same request
+ * land on a plan that still has tokens. A turn that ends well takes the
+ * mark away again.
+ *
+ * What an agent says when it is out differs per agent and nothing in ACP
+ * names it, so this reads the text of the error, or of a short reply that
+ * is nothing but the notice. It is a best guess with a short life: a mark
+ * set wrongly costs an agent an hour of picks, not its use by name.
+ */
+import { readFileSync, rmSync } from "node:fs";
+import path from "node:path";
+
+import { tokenDir } from "./paths.ts";
+import { writePrivateFile } from "./util.ts";
+
+/** One mark: who is out, for which of its providers, and until when. */
+export interface Limit {
+  agent: string;
+  /**
+   * The provider path of the model that ran out (`zai-coding-plan` of
+   * `zai-coding-plan/glm-5.3`): an agent that reaches several plans is out
+   * on that one only. null: the agent's models have no such path, and all
+   * of it is out.
+   */
+  scope: string | null;
+  /** When it was set and when it ends, in ms since the epoch. */
+  at: number;
+  until: number;
+  /** What the agent said, cut short. */
+  message: string;
+}
+
+const MINUTE = 60_000;
+/** How long a mark lasts when the agent did not say: a plan's allowance, and a rate limit. */
+const SPENT_MINUTES = 60;
+const RATE_MINUTES = 5;
+/** No mark lasts longer, whatever the agent said: a week is the longest allowance there is. */
+const MAX_MINUTES = 7 * 24 * 60;
+
+const SPENT =
+  /usage limit|quota (?:exceeded|exhausted|reached)|exceeded your (?:current )?quota|out of (?:credits|tokens|usage)|insufficient (?:credits?|balance|quota)|credit balance is too low|limit (?:reached|exceeded)|hit your (?:\w+ )?limit|resource[_ ]exhausted/i;
+const RATE = /rate[- ]limit|too many requests|\b429\b|overloaded/i;
+
+const UNITS: Record<string, number> = { s: 1 / 60, m: 1, h: 60, d: 24 * 60 };
+
+/** The minutes until a reset the text states ("in 2 hours", "resets at 3pm"), or null. */
+function statedMinutes(text: string, now: Date): number | null {
+  const span = /\b(?:in|after)\s+(\d+(?:\.\d+)?)\s*(s|m|h|d)[a-z]*/i.exec(text);
+  if (span) return Number(span[1]) * (UNITS[(span[2] ?? "m").toLowerCase()] ?? 1);
+  const clock = /\bresets?(?:\s+at)?\s+(\d{1,2})(?::(\d\d))?\s*(am|pm)\b/i.exec(text);
+  if (!clock) return null;
+  const hour = (Number(clock[1]) % 12) + (clock[3]?.toLowerCase() === "pm" ? 12 : 0);
+  const at = new Date(now);
+  at.setHours(hour, Number(clock[2] ?? 0), 0, 0);
+  if (at <= now) at.setDate(at.getDate() + 1);
+  return (at.getTime() - now.getTime()) / MINUTE;
+}
+
+/**
+ * Whether `text` says the agent is out of tokens or rate limited, and for
+ * how many minutes; null when it says neither.
+ */
+export function limitIn(text: string, now = new Date()): { minutes: number } | null {
+  const spent = SPENT.test(text);
+  if (!spent && !RATE.test(text)) return null;
+  const stated = statedMinutes(text, now);
+  const minutes = stated ?? (spent ? SPENT_MINUTES : RATE_MINUTES);
+  return { minutes: Math.min(Math.max(minutes, 1), MAX_MINUTES) };
+}
+
+/** A reply longer than this is the agent's work, whatever words are in it. */
+const NOTICE_CHARS = 300;
+
+/**
+ * The limit a turn ran into, or null: the error of a prompt that failed,
+ * or a reply that is nothing but a short notice (some agents end the turn
+ * normally and say it in text). A long reply is never read: an agent
+ * working on rate limiting writes these words all day.
+ */
+export function turnLimit(
+  turn: { error?: string | null; reply?: string | null },
+  now = new Date(),
+): { minutes: number; message: string } | null {
+  for (const text of [turn.error, turn.reply]) {
+    const message = (text ?? "").trim();
+    if (!message || (text === turn.reply && message.length > NOTICE_CHARS)) continue;
+    const found = limitIn(message, now);
+    if (found) return { ...found, message: message.slice(0, NOTICE_CHARS) };
+  }
+  return null;
+}
+
+/** The plan a model is on within its agent: the path in front of its name, or null. */
+export function scopeOf(model: string | null | undefined): string | null {
+  const at = (model ?? "").lastIndexOf("/");
+  return at > 0 ? (model ?? "").slice(0, at) : null;
+}
+
+function limitsDir(): string {
+  return path.join(tokenDir(), "limits");
+}
+
+function limitsFile(agent: string): string {
+  return path.join(limitsDir(), `${agent.replace(/[^A-Za-z0-9._-]/g, "_")}.json`);
+}
+
+/** The marks of `agent` still in force at `now`. */
+export function limitsOf(agent: string, now = Date.now()): Limit[] {
+  try {
+    const marks = JSON.parse(readFileSync(limitsFile(agent), "utf8")) as Limit[];
+    return Array.isArray(marks) ? marks.filter((mark) => mark.until > now) : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeLimits(agent: string, marks: Limit[]): void {
+  if (marks.length) writePrivateFile(limitsFile(agent), `${JSON.stringify(marks, null, 2)}\n`);
+  else rmSync(limitsFile(agent), { force: true });
+}
+
+/** Mark `agent` out on the plan `model` is on for `minutes`. Returns the mark. */
+export function markLimited(
+  agent: string,
+  model: string | null | undefined,
+  minutes: number,
+  message: string,
+  now = Date.now(),
+): Limit {
+  const scope = scopeOf(model);
+  const mark: Limit = { agent, scope, at: now, until: now + minutes * MINUTE, message };
+  writeLimits(agent, [...limitsOf(agent, now).filter((m) => m.scope !== scope), mark]);
+  return mark;
+}
+
+/** Take the mark of the plan `model` is on away: a turn there went through. */
+export function clearLimited(agent: string, model: string | null | undefined): void {
+  const scope = scopeOf(model);
+  const marks = limitsOf(agent);
+  if (marks.some((mark) => mark.scope === scope))
+    writeLimits(
+      agent,
+      marks.filter((mark) => mark.scope !== scope),
+    );
+}
+
+/** The mark that keeps `agent` from running `model` now, if any. */
+export function limitOn(agent: string, model: string, now = Date.now()): Limit | undefined {
+  const scope = scopeOf(model);
+  return limitsOf(agent, now).find((mark) => mark.scope === null || mark.scope === scope);
+}

@@ -1,0 +1,92 @@
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+
+import {
+  clearLimited,
+  limitIn,
+  limitOn,
+  limitsOf,
+  markLimited,
+  scopeOf,
+  turnLimit,
+} from "../src/limits.ts";
+
+describe("limits", () => {
+  let home: string;
+  let before: string | undefined;
+  beforeEach(() => {
+    before = process.env.HOME;
+    home = mkdtempSync(path.join(tmpdir(), "limits-"));
+    process.env.HOME = home;
+  });
+  afterEach(() => {
+    process.env.HOME = before;
+    rmSync(home, { recursive: true, force: true });
+  });
+
+  it("reads out of tokens and rate limited from what an agent says, with the reset it states", () => {
+    const now = new Date(2026, 11, 11, 13, 0, 0);
+    expect(limitIn("You've hit your usage limit. Try again in 2 hours.", now)).toEqual({
+      minutes: 120,
+    });
+    expect(limitIn("Claude usage limit reached. Your limit resets at 3pm", now)).toEqual({
+      minutes: 120,
+    });
+    // A reset earlier in the day than now is tomorrow's.
+    expect(limitIn("usage limit reached, resets 9:30am", now)).toEqual({ minutes: 20.5 * 60 });
+    expect(limitIn("429 Too Many Requests: retry after 30 seconds", now)).toEqual({ minutes: 1 });
+    // No reset stated: an hour for an allowance, five minutes for a rate.
+    expect(limitIn("Insufficient credits", now)).toEqual({ minutes: 60 });
+    expect(limitIn("Error: rate limited by upstream", now)).toEqual({ minutes: 5 });
+    expect(limitIn("quota exceeded; try again in 90 days", now)).toEqual({ minutes: 7 * 24 * 60 });
+    expect(limitIn("connection reset by peer", now)).toBeNull();
+    expect(limitIn("fake-agent refuses boom", now)).toBeNull();
+  });
+
+  it("takes a turn's error, or a reply that is only the notice, never a long reply", () => {
+    expect(turnLimit({ error: "quota exceeded" })).toEqual({
+      minutes: 60,
+      message: "quota exceeded",
+    });
+    expect(
+      turnLimit({ reply: "  You're out of usage. Limit reached; resets in 3h.\n" }),
+    ).toMatchObject({
+      minutes: 180,
+    });
+    const work = `I added a rate limit to the client.${" It retries on 429.".repeat(30)}`;
+    expect(turnLimit({ reply: work })).toBeNull();
+    expect(turnLimit({ error: null, reply: "Done." })).toBeNull();
+  });
+
+  it("marks one plan of an agent, or all of it, until the mark runs out or a turn goes through", () => {
+    expect(scopeOf("zai-coding-plan/glm-5.3")).toBe("zai-coding-plan");
+    expect(scopeOf("openrouter/anthropic/claude-opus-5.5")).toBe("openrouter/anthropic");
+    expect(scopeOf("opus")).toBeNull();
+
+    const now = 1_000_000;
+    markLimited("opencode", "zai-coding-plan/glm-5.3", 60, "quota exceeded", now);
+    expect(limitOn("opencode", "zai-coding-plan/glm-5.4", now + 1)?.scope).toBe("zai-coding-plan");
+    // Another plan of the same agent still runs, and so does another agent.
+    expect(limitOn("opencode", "xiaomi-token-plan-sgp/mimo-v2.6-pro", now + 1)).toBeUndefined();
+    expect(limitOn("claude-acp", "opus", now + 1)).toBeUndefined();
+    // It ends by itself.
+    expect(limitOn("opencode", "zai-coding-plan/glm-5.3", now + 61 * 60_000)).toBeUndefined();
+
+    // An agent with one plan is out whole; marking again replaces the mark.
+    markLimited("claude-acp", "opus", 30, "usage limit", now);
+    markLimited("claude-acp", "sonnet", 90, "usage limit", now);
+    expect(limitsOf("claude-acp", now + 1)).toHaveLength(1);
+    expect(limitOn("claude-acp", "claude-fable-5-2", now + 60 * 60_000)?.message).toBe(
+      "usage limit",
+    );
+
+    markLimited("claude-acp", "opus", 60, "usage limit");
+    clearLimited("claude-acp", "sonnet");
+    expect(limitsOf("claude-acp")).toEqual([]);
+    expect(existsSync(path.join(home, ".herdr", "swarm", "limits", "claude-acp.json"))).toBe(false);
+    clearLimited("never-marked", "x");
+  });
+});

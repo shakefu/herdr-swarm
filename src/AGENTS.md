@@ -29,6 +29,12 @@
   `runnable`, and over the agents installed here `pickHere` and
   `pickForSpawn`. Uses `agents.ts`, `state.ts`, `util.ts` and `tiers/`;
   `cli.ts` and `mcp.ts` use it.
+- `limits.ts`: agents out of tokens: `limitIn` and `turnLimit` (read it
+  from an error or a short reply), the marks in
+  `~/.herdr/swarm/limits/<agent>.json` (`markLimited`, `clearLimited`,
+  `limitsOf`, `limitOn`) and `scopeOf`, the plan a model is on. Uses
+  `paths.ts` and `util.ts`; `bridge.ts` writes marks at each turn's end
+  (`noteLimit`) and `levels.ts` leaves marked offers out.
 - `tiers/`: model selection by level, reached through `levels.ts`. `fit.ts`: the arithmetic, pure (`modelKey`, `labKey`, `fitFactor`, `modelsPer`,
   `seeded`, `normal`). `families.ts`: `familyOf`, which benchmarks are
   one benchmark. `efforts.ts`: `DEFAULTS`, each model's API

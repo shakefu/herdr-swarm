@@ -3,6 +3,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import type { AgentCache } from "../src/agents.ts";
+import type { Limit } from "../src/limits.ts";
 import { swarmMcpServer } from "../src/bridge.ts";
 import { parseReports } from "../src/osc.ts";
 import type { ConfigOption, State } from "../src/state.ts";
@@ -337,6 +338,39 @@ describe("bridge config options", () => {
       });
       c.end();
     });
+  });
+
+  it("marks its agent out of tokens when a turn runs into the limit, and clears it when one goes through", async () => {
+    bridge = await startBridge(sb, [], { FAKE_FAIL_ON: "usage limit" });
+    const { c } = await connectBridge(bridge);
+    const file = path.join(sb.home, ".herdr", "swarm", "limits", "fake.json");
+    const ended = (turn: number) =>
+      c.notification("turn.end", (p: { turn: number }) => p.turn === turn);
+    await c.call("prompt", { text: "ping" });
+    await ended(1);
+    expect(existsSync(file)).toBe(false);
+
+    const started = Date.now();
+    await c.call("prompt", { text: "now hit the usage limit" });
+    expect((await ended(2)).params).toMatchObject({ stopReason: "error" });
+    for (let i = 0; i < 50 && !existsSync(file); i++) await sleep(20);
+    const [mark] = JSON.parse(readFileSync(file, "utf8")) as Limit[];
+    expect(mark).toMatchObject({ agent: "fake", scope: null });
+    expect(mark!.message).toContain("fake-agent refuses usage limit");
+    // No reset stated: an hour.
+    expect(mark!.until - mark!.at).toBe(60 * 60_000);
+    expect(mark!.at).toBeGreaterThanOrEqual(started);
+    expect(statSync(file).mode & 0o777).toBe(0o600);
+    expect(((await c.call("state")) as State).error).toContain(
+      "fake is out of tokens or rate limited: left out of picks by level until",
+    );
+
+    // The next turn goes through: the plan has tokens again.
+    await c.call("prompt", { text: "ping" });
+    await ended(3);
+    for (let i = 0; i < 50 && existsSync(file); i++) await sleep(20);
+    expect(existsSync(file)).toBe(false);
+    c.end();
   });
 
   it("records what the agent offers in ~/.herdr/swarm/agents/<agent>.json", async () => {

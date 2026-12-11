@@ -15,6 +15,7 @@ import { readFileSync } from "node:fs";
 import bundled from "../data/tiers.json" with { type: "json" };
 
 import { cachedValues, listAgents, readAgentCache, type AgentCache } from "./agents.ts";
+import { limitOn, limitsOf, type Limit } from "./limits.ts";
 import { findConfigOption } from "./state.ts";
 import { formatTable } from "./util.ts";
 import type { TierEntry, TiersFile } from "./tiers/build.ts";
@@ -100,7 +101,11 @@ export function offersOf(file: TiersFile, caches: AgentCache[]): Offer[] {
   return offers;
 }
 
-/** The offers of the agents installed here that have run at least once. */
+/**
+ * The offers of the agents installed here that have run at least once,
+ * less those of an agent, or of one plan of an agent, that is out of
+ * tokens (`limits.ts`).
+ */
 export function localOffers(file: TiersFile): Offer[] {
   return offersOf(
     file,
@@ -108,7 +113,22 @@ export function localOffers(file: TiersFile): Offer[] {
       .filter((agent) => agent.installed)
       .map((agent) => readAgentCache(agent.name))
       .filter((cache): cache is AgentCache => cache !== null),
-  );
+  ).filter((offer) => !limitOn(offer.agent, offer.value));
+}
+
+/** The agents here that are out of tokens now, for telling a caller why a level is thin. */
+export function localLimits(): Limit[] {
+  return listAgents().flatMap((agent) => limitsOf(agent.name));
+}
+
+/** `claude-acp until 2026-12-11 15:00 UTC`, per mark. */
+export function formatLimits(limits: Limit[]): string {
+  return limits
+    .map(
+      (limit) =>
+        `${limit.agent}${limit.scope ? ` (${limit.scope})` : ""} until ${new Date(limit.until).toISOString().slice(0, 16).replace("T", " ")} UTC`,
+    )
+    .join(", ");
 }
 
 /**
@@ -154,6 +174,8 @@ export interface PickRequest extends Pick<Request, "level" | "count" | "fast" | 
   avoid?: string[];
   /** Only these agents. */
   agents?: string[];
+  /** Never a model like one to avoid: fewer picks instead. */
+  strict?: boolean;
   /**
    * Also models an agent reaches through a reseller. Off by default: those
    * are paid by the token, and a level is for spreading work over the
@@ -217,6 +239,7 @@ export function pickRuns(file: TiersFile, offers: Offer[], request: PickRequest)
     level: request.level,
     ...(request.count !== undefined ? { count: request.count } : {}),
     ...(request.fast ? { fast: true } : {}),
+    ...(request.strict ? { strict: true } : {}),
     avoid,
     available: (entry) => ways(entry).length > 0,
     random,
@@ -268,6 +291,7 @@ export interface LevelArgs {
   avoid?: string[];
   fast?: boolean;
   resellers?: boolean;
+  strict?: boolean;
   /** Only this agent. */
   agent?: string;
   count?: number;
@@ -285,6 +309,7 @@ export function pickHere(args: LevelArgs, random?: () => number): Picked & { lev
     ...(args.avoid?.length ? { avoid: args.avoid } : {}),
     ...(args.fast ? { fast: true } : {}),
     ...(args.resellers ? { resellers: true } : {}),
+    ...(args.strict ? { strict: true } : {}),
     ...(args.agent ? { agents: [args.agent] } : {}),
     ...(random ? { random } : {}),
   });
@@ -303,8 +328,12 @@ export function pickForSpawn(
   const picked = pickHere({ ...args, count: 1 }, random);
   const run = picked.runs[0];
   if (!run) {
+    const out = formatLimits(localLimits());
     throw new Error(
-      `no model at level ${picked.level} can be run ${args.agent ? `by ${args.agent}` : "here"}: ` +
+      `no model at level ${picked.level} can be run ${args.agent ? `by ${args.agent}` : "here"}` +
+        (args.strict && args.avoid?.length ? " that is unlike the models to avoid" : "") +
+        ": " +
+        (out ? `out of tokens: ${out}; ` : "") +
         "an agent's models are known once it has run here (its record is written at session start)" +
         (args.resellers
           ? ""

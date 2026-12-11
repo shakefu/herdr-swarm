@@ -19,6 +19,7 @@ import {
 } from "@agentclientprotocol/sdk";
 
 import { writeAgentCache } from "./agents.ts";
+import { clearLimited, markLimited, turnLimit } from "./limits.ts";
 import { Golden, liveGoldenActs } from "./gsd/golden.ts";
 import { nodeRunner } from "./gsd/io.ts";
 import { makeBackend, specSummary, type TriageBackend } from "./gsd/triage.ts";
@@ -663,6 +664,7 @@ export class Bridge {
     });
 
     let stopReason: string;
+    let failure: string | null = null;
     try {
       const res = await this.conn!.agent.request(methods.agent.session.prompt, {
         sessionId: this.sessionId!,
@@ -672,7 +674,11 @@ export class Bridge {
     } catch (err) {
       stopReason = "error";
       this.store.state.error = errorMessage(err);
+      // An ACP error is often "Internal error" with what the agent said in its data.
+      const data = (err as { data?: unknown } | null)?.data;
+      failure = `${errorMessage(err)}${data === undefined ? "" : ` ${typeof data === "string" ? data : JSON.stringify(data)}`}`;
     }
+    this.noteLimit(turn.turn, stopReason, failure);
 
     this.cancelPending();
     this.running = null;
@@ -703,6 +709,36 @@ export class Bridge {
     } else if (this.shepherd) this.reportShepherdTurnEnd(end);
     else this.report(end);
     this.pump();
+  }
+
+  /**
+   * Record that this agent is out of tokens when the turn ran into its
+   * limit, so a pick by level goes elsewhere until the mark ends; a turn
+   * that went through takes the mark away. Never in the way of the turn.
+   */
+  private noteLimit(turn: number, stopReason: string, failure: string | null): void {
+    try {
+      const current = findConfigOption(this.store.state.config, "model")?.current;
+      const model = typeof current === "string" ? current : null;
+      const reply = this.store.state.transcript
+        .filter((entry) => entry.turn === turn && entry.role === "agent")
+        .map((entry) => entry.text)
+        .join("");
+      const limit = turnLimit({
+        error: failure,
+        reply: stopReason === "cancelled" ? null : reply,
+      });
+      if (limit) {
+        const mark = markLimited(this.app, model, limit.minutes, limit.message);
+        const until = new Date(mark.until).toISOString().slice(0, 16).replace("T", " ");
+        const note = `${this.app}${mark.scope ? ` (${mark.scope})` : ""} is out of tokens or rate limited: left out of picks by level until ${until} UTC`;
+        if (stopReason === "error")
+          this.store.state.error = `${this.store.state.error ?? limit.message} [${note}]`;
+        this.line(`herdr-swarm: ${note}`, STYLE.dim);
+      } else if (stopReason === "end_turn" && reply) clearLimited(this.app, model);
+    } catch {
+      /* the mark is a convenience: the turn does not depend on it */
+    }
   }
 
   private async cancel(): Promise<void> {

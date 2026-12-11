@@ -866,6 +866,20 @@ and `herdr-swarm models` all go through the same pick:
   like models are left one is picked and the result says so.
 - `--fast` (`fast`) prefers the quicker models over the bar; price still
   counts. Not at `frontier`.
+- `--strict` (`strict`), with `--avoid`: fail rather than pick a model
+  like one to avoid. Without it such a model is picked when nothing else
+  is left, and the result says so.
+- An agent that is out of tokens is left out. When a turn fails with a
+  usage-limit or rate-limit message, or ends with a short reply that is
+  only such a notice, the bridge writes a mark to
+  `~/.herdr/swarm/limits/<agent>.json`: until the reset the agent stated,
+  else an hour (five minutes for a rate limit). The mark covers the plan
+  the model was on (`zai-coding-plan` of `zai-coding-plan/glm-5.3`), or
+  the whole agent when its models have no such path, and a turn that
+  goes through removes it. Picks skip marked agents, so spawning the
+  failed task again by level lands on another plan; `herdr-swarm models`
+  and `pick_models` say who is out. Naming the agent yourself still
+  starts it. Delete the file to clear a mark by hand.
 - Models an agent reaches through a reseller (`openrouter/...`) are paid
   by the token and are left out unless `--resellers` (`resellers`) is
   given.
@@ -888,8 +902,8 @@ them to the agent at all.
 
 | Tool                | Input                                                                                                                       | Result                                                                                                    |
 | ------------------- | --------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
-| `spawn`             | `agent` or `template`, `task?`, `name?`, `cwd?`, `permissions?`, `model?`, `effort?`, `level?` (with `avoid?`, `fast?`, `resellers?`), `show?`, `notify?`, `outlive?`, `on?` | `{terminal, agent, name, parent, cwd, permissions, model?, effort?, template?, firstMessage?, warnings?}`; returns at once |
-| `pick_models`       | `level`, `count?`, `avoid?`, `fast?`, `resellers?`, `agent?` | `{level, picks: [{agent, model, effort, key, name, lab, measuredAt, ability, error, cost}], short, avoidIgnored, alikeRepeated}`; starts nothing |
+| `spawn`             | `agent` or `template`, `task?`, `name?`, `cwd?`, `permissions?`, `model?`, `effort?`, `level?` (with `avoid?`, `strict?`, `fast?`, `resellers?`), `show?`, `notify?`, `outlive?`, `on?` | `{terminal, agent, name, parent, cwd, permissions, model?, effort?, template?, firstMessage?, warnings?}`; returns at once |
+| `pick_models`       | `level`, `count?`, `avoid?`, `strict?`, `fast?`, `resellers?`, `agent?` | `{level, picks: [{agent, model, effort, key, name, lab, measuredAt, ability, error, cost}], short, avoidIgnored, alikeRepeated, outOfTokens?}`; starts nothing |
 | `prompt`            | `terminal`, `text`                                                                                                          | `{turn}` (bridge) or hc's `{started, status, turn}`                                                       |
 | `wait`              | `terminal` or `terminals[]`, `timeoutSeconds?` (default 600, capped; see below)                                             | `{settled, reason, status, stopReason, turn, reply, pendingPermissions, exit}`                            |
 | `read`              | `terminal`, `turns?` (default 1), `maxChars?` (default 16000)                                                               | `{terminal, text}`: the last turns (bridge) or the screen (`hc read`)                                     |

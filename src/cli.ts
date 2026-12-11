@@ -18,9 +18,11 @@ import { makeBackend } from "./gsd/triage.ts";
 import { runMcp } from "./mcp.ts";
 import { isOp, OPS_USAGE, runOp } from "./ops.ts";
 import {
+  formatLimits,
   formatRunnable,
   formatRuns,
   loadTiers,
+  localLimits,
   localOffers,
   pickForSpawn,
   pickHere,
@@ -43,8 +45,8 @@ usage:
   herdr-swarm triage-eval --triage SPEC [--cases DIR] [--json]        (score a backend on the labelled cases)
   herdr-swarm ctl <terminal|port> <method> [json-params] [--wait] [--token T]
   herdr-swarm spawn <agent> [--template NAME] [--task TEXT] [--cwd DIR] [--permissions MODE] [--space ID] [--tab ID] [--on MACHINE] [--name NAME] [--model VALUE] [--effort VALUE] [--shepherd [--gsd [--golden [--triage SPEC]]]]
-  herdr-swarm spawn [<agent>] --level LEVEL [--avoid MODEL,...] [--fast] [--resellers] ...   (the model picked by level: frontier|strong|standard|cheap|weak)
-  herdr-swarm models [--level LEVEL [--count N] [--avoid MODEL,...] [--fast]] [--agent NAME] [--resellers] [--json]   (what can be run here by level, or picks at one)
+  herdr-swarm spawn [<agent>] --level LEVEL [--avoid MODEL,... [--strict]] [--fast] [--resellers] ...   (the model picked by level: frontier|strong|standard|cheap|weak)
+  herdr-swarm models [--level LEVEL [--count N] [--avoid MODEL,... [--strict]] [--fast]] [--agent NAME] [--resellers] [--json]   (what can be run here by level, or picks at one)
   herdr-swarm ls [--json] [--all]
   herdr-swarm prompt|wait|read|cancel|kill|answer|keys|answer-menu|command <terminal> ... [--json]  (prompt --help)
   herdr-swarm config <terminal> [<id|model|effort> <value>] [--json]            (model, effort, mode of a bridge)
@@ -67,7 +69,8 @@ function levelFlags(values: {
   avoid?: string | undefined;
   fast?: boolean | undefined;
   resellers?: boolean | undefined;
-}): Pick<LevelArgs, "avoid" | "fast" | "resellers"> {
+  strict?: boolean | undefined;
+}): Pick<LevelArgs, "avoid" | "fast" | "resellers" | "strict"> {
   const avoid = (values.avoid ?? "")
     .split(",")
     .map((name) => name.trim())
@@ -76,6 +79,7 @@ function levelFlags(values: {
     ...(avoid.length ? { avoid } : {}),
     ...(values.fast ? { fast: true } : {}),
     ...(values.resellers ? { resellers: true } : {}),
+    ...(values.strict ? { strict: true } : {}),
   };
 }
 
@@ -214,13 +218,16 @@ async function main(argv: string[]): Promise<number> {
           avoid: { type: "string" },
           fast: { type: "boolean" },
           resellers: { type: "boolean" },
+          strict: { type: "boolean" },
           agent: { type: "string" },
           json: { type: "boolean" },
         },
       });
       if (values.level === undefined) {
-        if (values.count || values.avoid || values.fast)
-          throw new Error("--count, --avoid and --fast go with --level");
+        if (values.count || values.avoid || values.fast || values.strict)
+          throw new Error("--count, --avoid, --strict and --fast go with --level");
+        const out = formatLimits(localLimits());
+        if (out && !values.json) process.stderr.write(`out of tokens, left out: ${out}\n`);
         const file = loadTiers();
         const rows = runnable(file, localOffers(file), values.resellers === true).filter(
           (row) => !values.agent || row.agent === values.agent,
@@ -271,6 +278,7 @@ async function main(argv: string[]): Promise<number> {
           avoid: { type: "string" },
           fast: { type: "boolean" },
           resellers: { type: "boolean" },
+          strict: { type: "boolean" },
           ...SHEPHERD_OPTIONS,
         },
       });
@@ -296,8 +304,8 @@ async function main(argv: string[]): Promise<number> {
         agent = pick.run.agent;
         values.model = pick.run.model;
         if (pick.run.effort) values.effort = pick.run.effort;
-      } else if (values.avoid || values.fast || values.resellers) {
-        throw new Error("--avoid, --fast and --resellers go with --level");
+      } else if (values.avoid || values.fast || values.resellers || values.strict) {
+        throw new Error("--avoid, --strict, --fast and --resellers go with --level");
       }
       if (!agent) throw new Error("spawn takes an agent name, or --level");
       const template = values.template;

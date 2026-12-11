@@ -2126,8 +2126,32 @@ at the pick.
   fewer files of any source than the committed one was built from, and
   opens a pull request.
 
-Not built yet: treating an agent that is out of tokens as not available;
-a level for a spawn on another machine; the spawn dialog.
+- `strict`, with `avoid`: a model like one to avoid is never picked, and
+  the pick comes up short or the spawn fails. Agents asked to get a
+  review found that the default starts a like model and only then says
+  so.
+- Out of tokens (`src/limits.ts`): ACP has no word for a spent
+  allowance, so a bridge reads it from text: the error of a failed
+  prompt, with the `data` an ACP error carries (the message alone is
+  often "Internal error"), or a reply of at most 300 characters that
+  matches, since some agents end the turn normally and say it in text. A
+  longer reply is never read: an agent working on rate limiting writes
+  these words all day. A match writes a mark,
+  `~/.herdr/swarm/limits/<agent>.json`, for the time the text states
+  ("in 2 hours", "resets at 3pm"), else an hour for an allowance and
+  five minutes for a rate limit, a week at most. Its scope is the
+  provider path of the model that was running, so OpenCode out on one
+  plan still runs its others; an agent whose models have no path is out
+  whole. `localOffers` leaves marked offers out, which is all a pick
+  needs. A turn that ends well removes the mark. The patterns are a
+  guess until they have met each agent's real message: a mark set
+  wrongly costs an hour of picks and never the agent's use by name.
+- A spawn by level returns before the first turn, so it cannot itself
+  retry elsewhere: the child ends in an error that names the mark, and
+  the caller's next spawn by level lands on another plan.
+
+Not built yet: a level for a spawn on another machine; the spawn dialog;
+a view of how much of each plan is used before it runs out.
 
 ## Decisions
 
