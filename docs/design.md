@@ -2062,8 +2062,22 @@ at the pick.
   better of the two.
 - An entry whose error is over `method.maxError` (twice the median), or
   that has none, is never picked.
-- `standings` runs the same pick many times and gives each model's share:
-  what a caller is shown before it picks is what it would get.
+- `standings` runs the same pick many times and gives the share of each
+  model at each effort: what a caller is shown before it picks is what
+  it would get.
+- `levelsOf` lists every entry with the level it measures at, a model
+  once per effort: on 2026-12-10 `claude-opus-5-5` is at `frontier` at
+  `max`, `xhigh` and `high`, `strong` at `medium` and `standard` at
+  `low`. It goes by the measured ability alone and marks the entry each
+  model is held to (`held`), the one a `frontier` pick takes. Letting
+  every effort stand at `frontier` on its own was tried and not kept:
+  `gpt-6-2-astra` at `low`, on four results, took 17% of picks.
+- What an effort's entry measures is partly which source ran it. Of 183
+  entries with a stated effort that can be picked, 66 have four fifths of
+  their results from one source, and `unknown` is mostly BenchLM:
+  `gpt-6-2-astra` is 1.61 at `unknown` (BenchLM) and 1.01 at `max` (Vals
+  and Arena), which is two sets of benchmarks and not what the effort
+  does. Stated efforts on more of the rows is what would separate them.
 
 Not built yet: the `spawn` option and the MCP tool that take a level and
 resolve it against the agent cache by `modelKey`; the weekly rebuild in

@@ -36,8 +36,8 @@
   `buildEntries` (results merged by family, ability, bootstrap error,
   cost and cost per passed task), `floorAbility`, `similarity` and the file's shape
   (`TiersFile`, `TierEntry`). `select.ts`: `LEVELS`, `parseLevel`, `select` (a pick at a
-  level: `count`, `avoid`, `fast`, `available`) and `standings` (each model's share of
-  picks). See "Model selection" in `docs/design.md`.
+  level: `count`, `avoid`, `fast`, `available`), `standings` (the share of picks of each
+  model at each effort) and `levelsOf` (the level each entry measures at). See "Model selection" in `docs/design.md`.
 - `rpc-server.ts`: the bridge's TCP line-JSON-RPC server: token auth,
   broadcast.
 - `state.ts`: the merged session snapshot (`State`, `Entry`, `Shepherd`,

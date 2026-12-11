@@ -144,6 +144,68 @@ function timer(file: TiersFile): (entry: TierEntry) => number {
   return (entry) => entry.latency ?? slowest.get(entry.model) ?? 1;
 }
 
+/** The entries of each model. */
+function byModelOf(entries: TierEntry[]): Map<string, TierEntry[]> {
+  const models = new Map<string, TierEntry[]>();
+  for (const entry of entries) models.set(entry.model, [...(models.get(entry.model) ?? []), entry]);
+  return models;
+}
+
+/**
+ * What the levels are held to. The leader is the best entry a model can be
+ * held to, and the bars count down from it to the floor: `bar(1)` a third
+ * of the way, `bar(3)` the floor itself, which is also the bar `weak` is
+ * under. `bar(0)` is one step under the leader: as near the best as the
+ * benchmarks can tell.
+ */
+function bars(
+  file: TiersFile,
+  models: Map<string, TierEntry[]>,
+): { leader: number; bar: (level: number) => number } {
+  const leader = Math.max(...[...models.values()].map((own) => solid(own).ability));
+  const last = LEVELS.indexOf("cheap");
+  // With no floor in the table, a level is one step, as far as the benchmarks can tell apart.
+  const floor = file.method.floor ?? leader - last * file.method.step;
+  return {
+    leader,
+    bar: (level) =>
+      level === 0
+        ? leader - file.method.step
+        : level > last
+          ? floor
+          : leader - (level * (leader - floor)) / last,
+  };
+}
+
+/**
+ * The level each entry measures at, for a table of what is where: a model
+ * is listed once per effort, since `claude-opus-5-5` at `max` and at
+ * `medium` are different candidates at different levels. It goes by the
+ * measured ability alone, so it is where an entry sits and not a promise
+ * of a pick: a draw moves an entry near a bar across it, and at `frontier`
+ * a model is only ever picked at the one entry it can best be held to
+ * (`held`), so an effort with a handful of results that measured high is
+ * listed there and not picked there. null: the ability is too unsure for
+ * the entry to be picked at all.
+ */
+export function levelsOf(
+  file: TiersFile,
+): Array<{ entry: TierEntry; level: LevelName | null; held: boolean }> {
+  const pickable = field(file, { level: 0 });
+  const models = byModelOf(pickable);
+  const { bar } = bars(file, models);
+  const known = new Set(pickable);
+  return file.entries.map((entry) => {
+    if (!known.has(entry)) return { entry, level: null, held: false };
+    const at = LEVELS.findIndex((_, level) => level > 3 || entry.ability >= bar(level));
+    return {
+      entry,
+      level: LEVELS[at] ?? "weak",
+      held: solid(models.get(entry.model) ?? [entry]) === entry,
+    };
+  });
+}
+
 /**
  * A pick at `request.level`.
  *
@@ -174,14 +236,10 @@ export function select(file: TiersFile, request: Request): Selection {
     costOf(e) ** (request.costPull ?? 1) * timeOf(e) ** speedPull;
   const entries = field(file, request);
   if (!entries.length) return none;
-  const models = new Map<string, TierEntry[]>();
-  for (const entry of entries) models.set(entry.model, [...(models.get(entry.model) ?? []), entry]);
-  // The frontier is the best solid entry there is, and the bars count down from it.
-  const leader = Math.max(...[...models.values()].map((own) => solid(own).ability));
+  const models = byModelOf(entries);
+  const { bar: barOf } = bars(file, models);
   const last = LEVELS.indexOf("cheap");
-  // With no floor in the table, a level is one step, as far as the benchmarks can tell apart.
-  const floor = file.method.floor ?? leader - last * file.method.step;
-  const bar = level > last ? floor : leader - (level * (leader - floor)) / last;
+  const bar = barOf(level);
   const byModel = new Map<string, { entry: TierEntry; draw: number }>();
   for (const [model, own] of models) {
     const off = normal(0, 1, random);
@@ -190,8 +248,7 @@ export function select(file: TiersFile, request: Request): Selection {
       const held = solid(own);
       // The frontier is for a model that measures near the top. One far under it with a wide
       // error would win a draw now and then on the error alone, which is not being the best.
-      if (held.ability >= leader - file.method.step)
-        byModel.set(model, { entry: held, draw: drawOf(held) });
+      if (held.ability >= barOf(0)) byModel.set(model, { entry: held, draw: drawOf(held) });
       continue;
     }
     // Under the floor a model is weak only if all of it is: its best entry decides.
@@ -253,46 +310,34 @@ export interface Standing {
   model: string;
   name: string;
   lab: string | null;
+  /** The effort the model was picked at: a model has a row for each effort that was. */
+  effort: string;
   /** The share of picks, of `trials`, in which it was the first one picked. */
   share: number;
-  /** The entry it was most often picked at. */
-  effort: string;
   ability: number;
   cost: number | null;
 }
 
 /**
- * How `select` answers `request` over many draws: each model's share of
- * first picks, the likeliest first. It is the same code as a pick, so what
- * a caller is shown is what it would get.
+ * How `select` answers `request` over many draws: the share of first picks
+ * of each model at each effort, the likeliest first. It is the same code
+ * as a pick, so what a caller is shown is what it would get.
  */
 export function standings(file: TiersFile, request: Request, trials = 2000): Standing[] {
-  const seen = new Map<string, { count: number; efforts: Map<string, number>; entry: TierEntry }>();
+  const seen = new Map<TierEntry, number>();
   for (let trial = 0; trial < trials; trial++) {
     const first = select(file, { ...request, count: 1 }).picks[0];
-    if (!first) continue;
-    const row = seen.get(first.model) ?? {
-      count: 0,
-      efforts: new Map<string, number>(),
-      entry: first,
-    };
-    row.count++;
-    row.efforts.set(first.effort, (row.efforts.get(first.effort) ?? 0) + 1);
-    seen.set(first.model, row);
+    if (first) seen.set(first, (seen.get(first) ?? 0) + 1);
   }
-  return [...seen.values()]
-    .map(({ count, efforts, entry }) => {
-      const effort = [...efforts].sort((a, b) => b[1] - a[1])[0]?.[0] ?? entry.effort;
-      const at = file.entries.find((e) => e.model === entry.model && e.effort === effort) ?? entry;
-      return {
-        model: entry.model,
-        name: entry.name,
-        lab: entry.lab,
-        share: count / trials,
-        effort,
-        ability: at.ability,
-        cost: at.cost,
-      };
-    })
+  return [...seen]
+    .map(([entry, count]) => ({
+      model: entry.model,
+      name: entry.name,
+      lab: entry.lab,
+      effort: entry.effort,
+      share: count / trials,
+      ability: entry.ability,
+      cost: entry.cost,
+    }))
     .sort((a, b) => b.share - a.share);
 }

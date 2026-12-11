@@ -13,7 +13,7 @@ import {
   type Observation,
   type Table,
 } from "../src/tiers/fit.ts";
-import { LEVELS, parseLevel, select, standings } from "../src/tiers/select.ts";
+import { LEVELS, levelsOf, parseLevel, select, standings } from "../src/tiers/select.ts";
 import {
   nameEffort,
   parseArena,
@@ -341,10 +341,14 @@ describe("select", () => {
     ],
     similarity: { models: [], rows: [] },
   };
+  /** Each model's share of picks, over all its efforts. */
+  const perModel = (rows: ReturnType<typeof standings>): Record<string, number> => {
+    const share: Record<string, number> = {};
+    for (const row of rows) share[row.model] = (share[row.model] ?? 0) + row.share;
+    return share;
+  };
   const shares = (request: Parameters<typeof standings>[1]) =>
-    Object.fromEntries(
-      standings(file, { ...request, random: seeded(5) }, 1500).map((s) => [s.model, s.share]),
-    );
+    perModel(standings(file, { ...request, random: seeded(5) }, 1500));
 
   it("picks the frontier at level 0 by ability alone, among those it cannot tell apart", () => {
     const share = shares({ level: 0 });
@@ -364,9 +368,7 @@ describe("select", () => {
       method: { ...file.method, maxError: 0.4 },
       entries: [...file.entries, entry("wide", "omega", 1.0, 1, { error: 0.35, benchmarks: 8 })],
     };
-    const share = Object.fromEntries(
-      standings(loose, { level: 0, random: seeded(5) }, 3000).map((s) => [s.model, s.share]),
-    );
+    const share = perModel(standings(loose, { level: 0, random: seeded(5) }, 3000));
     expect(share["wide"]).toBeUndefined();
     expect(share["alpha-2"]).toBeGreaterThan(0.3);
     // It is still a pick under the frontier, where it clears a bar on its measured ability.
@@ -393,6 +395,32 @@ describe("select", () => {
     expect(share["delta-1"]).toBeUndefined();
     const even = shares({ level: 2, costPull: 0 });
     expect(Math.abs((even["alpha-mini"] ?? 0) - (even["alpha-2"] ?? 0))).toBeLessThan(0.08);
+  });
+
+  it("lists a model once per effort it is picked at", () => {
+    const rows = standings(file, { level: 2, random: seeded(4) }, 1500);
+    // beta-2 at low clears the bar on most draws and is the cheaper; where it misses, beta-2 stands as measured.
+    const beta = rows.filter((s) => s.model === "beta-2").map((s) => s.effort);
+    expect(beta.sort()).toEqual(["low", "unknown"]);
+    expect(rows.find((s) => s.model === "beta-2" && s.effort === "low")).toMatchObject({
+      ability: 1.3,
+      cost: 0.5,
+    });
+  });
+
+  it("groups each effort of a model at the level it measures at", () => {
+    // Leader 1.6 (alpha-2 as it can be held), floor 1: bars 1.4, 1.4, 1.2 and 1.
+    const at = Object.fromEntries(
+      levelsOf(file).map((l) => [`${l.entry.model}@${l.entry.effort}`, [l.level, l.held]]),
+    );
+    expect(at["alpha-2@unknown"]).toEqual(["frontier", true]);
+    // Listed where it measured, but not the entry alpha-2 is picked at there.
+    expect(at["alpha-2@max"]).toEqual(["frontier", false]);
+    expect(at["beta-2@unknown"]).toEqual(["frontier", true]);
+    expect(at["beta-2@low"]).toEqual(["standard", false]);
+    expect(at["alpha-mini@unknown"]).toEqual(["standard", true]);
+    expect(at["delta-1@unknown"]).toEqual(["weak", true]);
+    expect(at["lucky@unknown"]).toEqual([null, false]);
   });
 
   it("stands a model with its cheapest entry that clears", () => {
