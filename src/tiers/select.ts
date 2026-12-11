@@ -44,6 +44,12 @@ export interface Request {
   /** Which entries can be run here (an agent offers the model, its plan has tokens). Default: all. */
   available?: (entry: TierEntry) => boolean;
   /**
+   * Of those, which may be picked. The levels still count down from the
+   * best `available` entry: narrowing a pick to one agent must not turn
+   * that agent's best model into the frontier.
+   */
+  eligible?: (entry: TierEntry) => boolean;
+  /**
    * How hard cost pulls under the frontier: a pick's weight is `cost ** -pull`.
    * 0 picks evenly among the models that clear the bar. Default 1.
    */
@@ -250,9 +256,11 @@ export function select(file: TiersFile, request: Request): Selection {
   const last = LEVELS.indexOf("cheap");
   const bar = barOf(level);
   const byModel = new Map<string, { entry: TierEntry; draw: number }>();
-  for (const [model, own] of models) {
+  for (const [model, all] of models) {
     const off = normal(0, 1, random);
     const drawOf = (e: TierEntry): number => e.ability + (e.error ?? 0) * off;
+    const own = request.eligible ? all.filter(request.eligible) : all;
+    if (!own.length) continue;
     if (level === 0) {
       const held = solid(own);
       // The frontier is for a model that measures near the top. One far under it with a wide
@@ -263,7 +271,7 @@ export function select(file: TiersFile, request: Request): Selection {
     // Under the floor a model is weak only if all of it is: its best entry decides.
     const standing =
       level > last
-        ? own.every((e) => drawOf(e) < bar)
+        ? all.every((e) => drawOf(e) < bar)
           ? own
           : []
         : own.filter((e) => drawOf(e) >= bar);

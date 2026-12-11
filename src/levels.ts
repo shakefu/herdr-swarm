@@ -15,12 +15,12 @@ import { readFileSync } from "node:fs";
 import bundled from "../data/tiers.json" with { type: "json" };
 
 import { listAgents, modelEfforts, readAgentCache, type AgentCache } from "./agents.ts";
-import { limitOn, limitsOf, type Limit } from "./limits.ts";
+import { limitOn, limitsOf, scopeOf, type Limit } from "./limits.ts";
 import { findConfigOption } from "./state.ts";
 import { formatTable } from "./util.ts";
 import type { TierEntry, TiersFile } from "./tiers/build.ts";
 import { DEFAULTS } from "./tiers/efforts.ts";
-import { modelKey } from "./tiers/fit.ts";
+import { labKey, modelKey } from "./tiers/fit.ts";
 import {
   LEVELS,
   levelsOf,
@@ -82,12 +82,13 @@ export function offersOf(file: TiersFile, caches: AgentCache[]): Offer[] {
   const known = new Set(file.entries.map((entry) => entry.model));
   const offers: Offer[] = [];
   for (const cache of caches) {
-    // An agent lists a model under two spellings (`default` and `opus`): the first stands. A
-    // plan and a reseller are two ways to the model and both stand, whichever is listed first.
+    // An agent lists a model under two spellings (`default` and `opus`): the first stands. Two
+    // plans, or a plan and a reseller, are different ways to the model and each stands: one
+    // of them out of tokens must not take the other with it.
     const seen = new Set<string>();
     for (const option of findConfigOption(cache.config, "model")?.options ?? []) {
       const model = tableModel(option, known);
-      const way = `${model}|${/(^|\/)openrouter\//.test(option.value)}`;
+      const way = `${model}|${scopeOf(option.value) ?? ""}`;
       if (!model || seen.has(way)) continue;
       seen.add(way);
       offers.push({
@@ -105,16 +106,51 @@ export function offersOf(file: TiersFile, caches: AgentCache[]): Offer[] {
 /**
  * The offers of the agents installed here that have run at least once,
  * less those of an agent, or of one plan of an agent, that is out of
- * tokens (`limits.ts`).
+ * tokens (`limits.ts`); with `limited`, those too, for telling which model
+ * a name means.
  */
-export function localOffers(file: TiersFile): Offer[] {
+export function localOffers(file: TiersFile, limited = false): Offer[] {
   return offersOf(
     file,
     listAgents()
       .filter((agent) => agent.installed)
       .map((agent) => readAgentCache(agent.name))
       .filter((cache): cache is AgentCache => cache !== null),
-  ).filter((offer) => !limitOn(offer.agent, offer.value));
+  ).filter((offer) => limited || !limitOn(offer.agent, offer.value));
+}
+
+/**
+ * The table's models that `names` mean, and the names that mean none. A
+ * name is a model as an agent spells it (`opus`, in any case), any usual
+ * spelling of one (`GPT-6.1 Sol`), or a lab (`anthropic`: all its models).
+ * A name that means nothing is said, not dropped: left as it is it would
+ * match no model, and "not like X" would quietly exclude nothing.
+ */
+export function namedModels(
+  file: TiersFile,
+  offers: Offer[],
+  names: string[],
+): { models: string[]; unknown: string[] } {
+  const known = new Set(file.entries.map((entry) => entry.model));
+  const models = new Set<string>();
+  const unknown: string[] = [];
+  for (const name of names) {
+    const lower = name.trim().toLowerCase();
+    const model =
+      offers.find((offer) => offer.value.toLowerCase() === lower)?.model ??
+      tableModel({ value: name }, known);
+    const lab = labKey(name);
+    const ofLab = file.entries.filter((entry) => entry.lab === lab).map((entry) => entry.model);
+    if (model) models.add(model);
+    else if (ofLab.length) for (const one of ofLab) models.add(one);
+    else unknown.push(name);
+  }
+  return { models: [...models], unknown };
+}
+
+/** `model|effort` of every entry: which settings of a model the benchmarks measured by name. */
+function measured(file: TiersFile): ReadonlySet<string> {
+  return new Set(file.entries.map((entry) => `${entry.model}|${entry.effort}`));
 }
 
 /** The agents here that are out of tokens now, for telling a caller why a level is thin. */
@@ -139,16 +175,27 @@ export function formatLimits(limits: Limit[]): string {
  * model's API default, or `medium` then `high` where the default is not
  * known or not offered; an agent with no effort option runs at the
  * provider's default and so runs only the unstated entry.
+ *
+ * `stated` is the table's `model|effort` keys. Where the table measured
+ * the model at the very effort an unstated entry would be run at, the
+ * unstated entry is not run: that setting has its own entry, often far
+ * lower (GPT-6.2 Astra unstated 1.74, at `medium` 1.39), and a pick must
+ * run what it was picked on.
  */
-export function effortFor(entry: TierEntry, offer: Offer): string | null | undefined {
+export function effortFor(
+  entry: TierEntry,
+  offer: Offer,
+  stated?: ReadonlySet<string>,
+): string | null | undefined {
   if (entry.model !== offer.model) return undefined;
   if (entry.effort !== "unknown")
     return offer.efforts.includes(entry.effort) ? entry.effort : undefined;
   if (!offer.efforts.length) return null;
   const preferred = [DEFAULTS[entry.model]?.api, "medium", "high"];
-  return preferred.find(
-    (effort): effort is string => typeof effort === "string" && offer.efforts.includes(effort),
+  const effort = preferred.find(
+    (one): one is string => typeof one === "string" && offer.efforts.includes(one),
   );
+  return effort !== undefined && stated?.has(`${entry.model}|${effort}`) ? undefined : effort;
 }
 
 /** A model to run: what `spawn` needs, and the entry it was picked at. */
@@ -193,6 +240,8 @@ export interface Picked {
   avoidIgnored: boolean;
   /** true: the unlike models ran out, so two of the picks are alike. */
   alikeRepeated: boolean;
+  /** Names in `avoid` that no model or lab was found for: nothing was avoided for them. */
+  avoidUnknown: string[];
 }
 
 function runOf(entry: TierEntry, offer: Offer, effort: string | null): Run {
@@ -216,33 +265,41 @@ function runOf(entry: TierEntry, offer: Offer, effort: string | null): Run {
  * the model directly is taken before one that resells it, and among equals
  * one at random, which is what spreads the work over the plans here.
  */
-export function pickRuns(file: TiersFile, offers: Offer[], request: PickRequest): Picked {
+export function pickRuns(
+  file: TiersFile,
+  offers: Offer[],
+  request: PickRequest,
+  spellings: Offer[] = offers,
+): Picked {
   const random = request.random ?? Math.random;
-  const allowed = offers.filter(
-    (offer) =>
-      (request.resellers || offer.direct) &&
-      (!request.agents || request.agents.includes(offer.agent)),
-  );
-  const ways = (entry: TierEntry): Array<{ offer: Offer; effort: string | null }> =>
-    allowed.flatMap((offer) => {
-      const effort = effortFor(entry, offer);
-      return effort === undefined ? [] : [{ offer, effort }];
-    });
-  // A name to avoid may be any spelling of the model: an agent's, or a vendor's (`GPT-6.1 Sol`).
-  const known = new Set(file.entries.map((entry) => entry.model));
-  const avoid = (request.avoid ?? []).map(
-    (name) =>
-      offers.find((offer) => offer.value === name)?.model ??
-      tableModel({ value: name }, known) ??
-      name,
-  );
+  const stated = measured(file);
+  const here = offers.filter((offer) => request.resellers || offer.direct);
+  const allowed = here.filter((offer) => !request.agents || request.agents.includes(offer.agent));
+  const waysOf =
+    (from: Offer[]) =>
+    (entry: TierEntry): Array<{ offer: Offer; effort: string | null }> =>
+      from.flatMap((offer) => {
+        const effort = effortFor(entry, offer, stated);
+        return effort === undefined ? [] : [{ offer, effort }];
+      });
+  const ways = waysOf(allowed);
+  const anywhere = waysOf(here);
+  // `spellings`: also the offers of agents out of tokens, whose names still say which model.
+  const avoid = namedModels(file, spellings, request.avoid ?? []);
+  if (request.strict && avoid.unknown.length)
+    throw new Error(
+      `avoid: no model or lab found for ${avoid.unknown.join(", ")}; with strict that is refused, since nothing would be avoided for it`,
+    );
   const selection = select(file, {
     level: request.level,
     ...(request.count !== undefined ? { count: request.count } : {}),
     ...(request.fast ? { fast: true } : {}),
     ...(request.strict ? { strict: true } : {}),
-    avoid,
-    available: (entry) => ways(entry).length > 0,
+    avoid: avoid.models,
+    // The levels count down from the best model any agent here runs; `agents` only narrows
+    // who may be picked, or one agent's best model would pass for the frontier.
+    available: (entry) => anywhere(entry).length > 0,
+    ...(request.agents ? { eligible: (entry: TierEntry) => ways(entry).length > 0 } : {}),
     random,
   });
   const runs = selection.picks.flatMap((entry) => {
@@ -257,6 +314,7 @@ export function pickRuns(file: TiersFile, offers: Offer[], request: PickRequest)
     short: selection.short,
     avoidIgnored: selection.avoidIgnored,
     alikeRepeated: selection.alikeRepeated,
+    avoidUnknown: avoid.unknown,
   };
 }
 
@@ -273,13 +331,14 @@ export interface Runnable extends Run {
  */
 export function runnable(file: TiersFile, all: Offer[], resellers = false): Runnable[] {
   const offers = all.filter((offer) => resellers || offer.direct);
+  const stated = measured(file);
   const can = (entry: TierEntry): boolean =>
-    offers.some((offer) => effortFor(entry, offer) !== undefined);
+    offers.some((offer) => effortFor(entry, offer, stated) !== undefined);
   const rows: Runnable[] = [];
   for (const { entry, level } of levelsOf(file, can)) {
     if (!level) continue;
     for (const offer of offers) {
-      const effort = effortFor(entry, offer);
+      const effort = effortFor(entry, offer, stated);
       if (effort !== undefined) rows.push({ ...runOf(entry, offer, effort), level });
     }
   }
@@ -304,16 +363,21 @@ export function pickHere(args: LevelArgs, random?: () => number): Picked & { lev
   const level = at === null ? undefined : LEVELS[at];
   if (!level) throw new Error(`level is one of ${LEVELS.join(", ")}, not ${String(args.level)}`);
   const file = loadTiers();
-  const picked = pickRuns(file, localOffers(file), {
-    level,
-    ...(args.count !== undefined ? { count: args.count } : {}),
-    ...(args.avoid?.length ? { avoid: args.avoid } : {}),
-    ...(args.fast ? { fast: true } : {}),
-    ...(args.resellers ? { resellers: true } : {}),
-    ...(args.strict ? { strict: true } : {}),
-    ...(args.agent ? { agents: [args.agent] } : {}),
-    ...(random ? { random } : {}),
-  });
+  const picked = pickRuns(
+    file,
+    localOffers(file),
+    {
+      level,
+      ...(args.count !== undefined ? { count: args.count } : {}),
+      ...(args.avoid?.length ? { avoid: args.avoid } : {}),
+      ...(args.fast ? { fast: true } : {}),
+      ...(args.resellers ? { resellers: true } : {}),
+      ...(args.strict ? { strict: true } : {}),
+      ...(args.agent ? { agents: [args.agent] } : {}),
+      ...(random ? { random } : {}),
+    },
+    localOffers(file, true),
+  );
   return { ...picked, level };
 }
 
@@ -345,9 +409,16 @@ export function pickForSpawn(
   return {
     run,
     level: picked.level,
-    warnings: picked.avoidIgnored
-      ? [`every model at level ${picked.level} here is like one to avoid: ${run.key} was picked`]
-      : [],
+    warnings: [
+      ...(picked.avoidIgnored
+        ? [`every model at level ${picked.level} here is like one to avoid: ${run.key} was picked`]
+        : []),
+      ...(picked.avoidUnknown.length
+        ? [
+            `avoid: no model or lab found for ${picked.avoidUnknown.join(", ")}: nothing was avoided for it`,
+          ]
+        : []),
+    ],
   };
 }
 

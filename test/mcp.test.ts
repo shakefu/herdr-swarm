@@ -69,7 +69,8 @@ beforeAll(async () => {
     lab: `${model}-lab`,
     effort,
     ability,
-    error: effort === "high" ? 0.05 : 0.15,
+    // Sure enough of each that a draw never moves one across a bar: the picks below are exact.
+    error: 0.05,
     cost,
     successCost: null,
     latency: null,
@@ -347,7 +348,17 @@ describe("herdr-swarm mcp", () => {
     expect(refused.isError).toBe(true);
     expect(text(refused)).toContain("out of tokens: fake until");
     // By name it still starts: the mark only steers picks.
+    const named = await call("spawn", { agent: "fake", name: "marked" });
+    expect(named.isError).toBeFalsy();
+    await call("kill", { terminal: (named.structuredContent as { terminal: string }).terminal });
+    // A name to avoid that means no model is said, and refused where avoiding is strict.
     rmSync(path.join(limits, "fake.json"));
+    const vague = (await call("pick_models", { level: "cheap", avoid: ["nonsense"] }))
+      .structuredContent as { avoidUnknown: string[] };
+    expect(vague.avoidUnknown).toEqual(["nonsense"]);
+    expect(
+      text(await call("pick_models", { level: "cheap", avoid: ["nonsense"], strict: true })),
+    ).toContain("no model or lab found for nonsense");
     expect(
       ((await call("pick_models", { level: "cheap" })).structuredContent as { picks: object[] })
         .picks,

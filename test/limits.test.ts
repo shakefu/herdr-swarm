@@ -47,6 +47,15 @@ describe("limits", () => {
       'Internal error {"message":"You’ve hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), visit https://chatgpt.com/settings/usage to purchase more credits or try again at Dec 13th, 2026 12:49 AM.","codexErrorInfo":"usageLimitExceeded"}';
     expect(limitIn(codex, now)).toEqual({ minutes: 35 * 60 + 49 });
     expect(limitIn('{"codexErrorInfo":"usageLimitExceeded"}', now)).toEqual({ minutes: 60 });
+    // A reset given as a number, and a day with no year.
+    const epoch = Math.floor(now.getTime() / 1000) + 3 * 3600;
+    expect(limitIn(`Claude AI usage limit reached|${epoch}`, now)).toEqual({ minutes: 180 });
+    expect(limitIn('rate limited {"retry_after_ms": 90000}', now)).toEqual({ minutes: 1.5 });
+    expect(limitIn("Weekly limit reached · resets Dec 15, 9am", now)).toEqual({
+      minutes: 3 * 24 * 60 + 20 * 60,
+    });
+    // Next year's, and no mark outlasts a week.
+    expect(limitIn("limit reached, resets Jan 2", now)).toEqual({ minutes: 7 * 24 * 60 });
     expect(limitIn("connection reset by peer", now)).toBeNull();
     expect(limitIn("fake-agent refuses boom", now)).toBeNull();
   });
@@ -64,6 +73,10 @@ describe("limits", () => {
     const work = `I added a rate limit to the client.${" It retries on 429.".repeat(30)}`;
     expect(turnLimit({ reply: work })).toBeNull();
     expect(turnLimit({ error: null, reply: "Done." })).toBeNull();
+    // A short reply about rate limiting is the work, not a notice: only a spent allowance counts.
+    expect(turnLimit({ reply: "Done: added retry on 429 responses." })).toBeNull();
+    expect(turnLimit({ reply: "Fixed the rate-limit middleware; tests pass." })).toBeNull();
+    expect(turnLimit({ error: "429 Too Many Requests" })).toMatchObject({ minutes: 5 });
   });
 
   it("marks one plan of an agent, or all of it, until the mark runs out or a turn goes through", () => {

@@ -5,7 +5,15 @@
  * (`--offline`) and a parser can be tested on a saved file.
  */
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import path from "node:path";
 
 import { pinEffort, unrunnable } from "./efforts.ts";
@@ -125,7 +133,11 @@ const BENCHLM_PAGES = "https://benchlm.ai/md/models";
 const BENCHLM_PAGES_DAYS = 600;
 
 async function download(url: string): Promise<Buffer> {
-  const response = await fetch(url, { headers: { "user-agent": AGENT } });
+  // A site that accepts the connection and says nothing must not hold the build for good.
+  const response = await fetch(url, {
+    headers: { "user-agent": AGENT },
+    signal: AbortSignal.timeout(120_000),
+  });
   if (!response.ok) throw new Error(`${url}: HTTP ${response.status}`);
   return Buffer.from(await response.arrayBuffer());
 }
@@ -143,6 +155,9 @@ const tauId = (id: unknown): id is string =>
  * that is listed and failed to download stays as it was.
  */
 function prune(folder: string, ending: string, listed: ReadonlySet<string>): void {
+  // An index that lists nothing is a page that failed to say (a challenge page, an empty
+  // answer), not a source that dropped everything: the cache stays.
+  if (![...listed].some((file) => file.endsWith(ending) && file !== "manifest.json")) return;
   for (const file of readdirSync(folder))
     if (file.endsWith(ending) && !listed.has(file))
       rmSync(path.join(folder, file), { force: true });
@@ -166,8 +181,14 @@ export async function fetchSources(cache: string): Promise<void> {
       const zip = path.join(cache, "epoch.zip");
       await save(zip, SOURCES.epoch.url);
       // Into an empty folder: a benchmark Epoch no longer ships must not stay in the build.
+      // Unpacked beside the old one first, so a bad archive leaves the cache as it was.
+      const fresh = path.join(cache, "epoch.new");
+      rmSync(fresh, { recursive: true, force: true });
+      execFileSync("unzip", ["-oq", zip, "-d", dir("epoch.new")]);
+      if (!readdirSync(fresh).some((file) => file.endsWith(".csv")))
+        throw new Error("no benchmark files in the archive");
       rmSync(path.join(cache, "epoch"), { recursive: true, force: true });
-      execFileSync("unzip", ["-oq", zip, "-d", dir("epoch")]);
+      renameSync(fresh, path.join(cache, "epoch"));
     },
     benchlm: async () => {
       for (const file of ["models.json", "benchmarks.json"])

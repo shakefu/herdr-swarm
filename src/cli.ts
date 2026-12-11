@@ -255,6 +255,10 @@ async function main(argv: string[]): Promise<number> {
         process.stderr.write(`${flags.short} fewer than asked: no more models at ${level} here\n`);
       if (!values.json && flags.alikeRepeated)
         process.stderr.write("the unlike models ran out: two of these are alike\n");
+      if (!values.json && flags.avoidUnknown.length)
+        process.stderr.write(
+          `avoid: no model or lab found for ${flags.avoidUnknown.join(", ")}: nothing was avoided for it\n`,
+        );
       if (!values.json && flags.avoidIgnored)
         process.stderr.write("only models like one to avoid were left\n");
       return runs.length ? 0 : 1;

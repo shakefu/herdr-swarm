@@ -64,16 +64,22 @@ export const EFFORTS = new Set([
  * given it, or its results join no other source's.
  */
 export function modelKey(name: string): string {
-  return name
-    .toLowerCase()
-    .replace(/^[^/:]*[/:]\s*/, "")
-    .replace(/\(.*?\)/g, "")
-    .trim()
-    .replace(/[._\s]+/g, "-")
-    .replace(/-(20\d\d-?\d\d-?\d\d|(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01]))$/, "")
-    .replace(/-+/g, "-")
-    .replace(/^-|-$/g, "")
-    .replace(/^(opus|sonnet|haiku|fable|mythos)-(?=\d)/, "claude-$1-");
+  return (
+    name
+      .toLowerCase()
+      .replace(/^[^/:]*[/:]\s*/, "")
+      .replace(/\(.*?\)/g, "")
+      .trim()
+      .replace(/[._\s]+/g, "-")
+      .replace(/-(20\d\d-?\d\d-?\d\d|(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01]))$/, "")
+      .replace(/-+/g, "-")
+      .replace(/^-|-$/g, "")
+      .replace(/^(opus|sonnet|haiku|fable|mythos)-(?=\d)/, "claude-$1-")
+      // One model under two orders or spellings: `claude-4-1-opus`, `kimi-3-1-pro`, `deepseek-v3p2`.
+      .replace(/^claude-(\d+(?:-\d+)?)-(opus|sonnet|haiku)\b/, "claude-$2-$1")
+      .replace(/^kimi-(?=\d)/, "kimi-k")
+      .replace(/(\d)p(\d)/g, "$1-$2")
+  );
 }
 
 /** Epoch's `Model version` (`gemini-4-neon_xhigh`) as a model name and an effort. */
@@ -264,4 +270,8 @@ const LAB_ALIASES: Record<string, string> = {
   spacexai: "xai",
   x: "xai",
   qwen: "alibaba",
+  // A model's family name, where a caller gives that for the lab.
+  claude: "anthropic",
+  gpt: "openai",
+  gemini: "google",
 };

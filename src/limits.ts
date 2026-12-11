@@ -61,6 +61,19 @@ function statedMinutes(text: string, now: Date): number | null {
     const at = Date.parse(`${dated[1]} ${dated[2]}, ${dated[3]} ${dated[4]}`);
     if (Number.isFinite(at) && at > now.getTime()) return (at - now.getTime()) / MINUTE;
   }
+  // The same with no year ("resets Dec 15, 9am"): the next such day.
+  const day =
+    /\b(?:again|resets?|until)(?:\s+(?:at|on))?\s+([A-Z][a-z]{2,8})\.?\s+(\d{1,2})(?:st|nd|rd|th)?(?:,?\s+(?:at\s+)?(\d{1,2})(?::(\d\d))?\s*([ap]m))?/i.exec(
+      text,
+    );
+  if (day) {
+    const hour = day[3] ? (Number(day[3]) % 12) + (day[5]?.toLowerCase() === "pm" ? 12 : 0) : 0;
+    for (const year of [now.getFullYear(), now.getFullYear() + 1]) {
+      const at = new Date(`${day[1]} ${day[2]}, ${year}`);
+      at.setHours(hour, Number(day[4] ?? 0), 0, 0);
+      if (Number.isFinite(at.getTime()) && at > now) return (at.getTime() - now.getTime()) / MINUTE;
+    }
+  }
   const span = /\b(?:in|after)\s+(\d+(?:\.\d+)?)\s*(s|m|h|d)[a-z]*/i.exec(text);
   if (span) return Number(span[1]) * (UNITS[(span[2] ?? "m").toLowerCase()] ?? 1);
   const clock = /\bresets?(?:\s+at)?\s+(\d{1,2})(?::(\d\d))?\s*(am|pm)\b/i.exec(text);
@@ -79,6 +92,17 @@ function statedMinutes(text: string, now: Date): number | null {
 export function limitIn(text: string, now = new Date()): { minutes: number } | null {
   const spent = SPENT.test(text);
   if (!spent && !RATE.test(text)) return null;
+  // A reset given as a number: seconds since the epoch after a bar (Claude Code's
+  // "usage limit reached|1797000000"), or `retry_after_ms` in an error's data.
+  const epoch = /\|(\d{10})\b/.exec(text)?.[1];
+  const wait = /retry[_-]?after[_-]?ms"?\s*[:=]\s*(\d+)/i.exec(text)?.[1];
+  const numbered = epoch
+    ? (Number(epoch) * 1000 - now.getTime()) / MINUTE
+    : wait
+      ? Number(wait) / MINUTE
+      : null;
+  if (numbered !== null && numbered > 0)
+    return { minutes: Math.min(Math.max(numbered, 1), MAX_MINUTES) };
   const stated = statedMinutes(text, now);
   const minutes = stated ?? (spent ? SPENT_MINUTES : RATE_MINUTES);
   return { minutes: Math.min(Math.max(minutes, 1), MAX_MINUTES) };
@@ -91,7 +115,11 @@ const NOTICE_CHARS = 300;
  * The limit a turn ran into, or null: the error of a prompt that failed,
  * or a reply that is nothing but a short notice (some agents end the turn
  * normally and say it in text). A long reply is never read: an agent
- * working on rate limiting writes these words all day.
+ * working on rate limiting writes these words all day. For the same
+ * reason a reply counts only when it says the allowance is spent; "429"
+ * or "rate limit" in a reply is as likely the work as a notice, and a
+ * rate limit that matters fails the prompt. The caller passes no reply
+ * for a turn that ran tools.
  */
 export function turnLimit(
   turn: { error?: string | null; reply?: string | null },
@@ -100,6 +128,7 @@ export function turnLimit(
   for (const text of [turn.error, turn.reply]) {
     const message = (text ?? "").trim();
     if (!message || (text === turn.reply && message.length > NOTICE_CHARS)) continue;
+    if (text === turn.reply && !SPENT.test(message)) continue;
     const found = limitIn(message, now);
     if (found) return { ...found, message: message.slice(0, NOTICE_CHARS) };
   }

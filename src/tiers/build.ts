@@ -423,6 +423,25 @@ export function buildEntries(
   };
 }
 
+/**
+ * The sources that gave fewer files than the table before was built from,
+ * as `name now of then`. By name: a source taken out of `SOURCES`, or put
+ * in, must not set the others' counts against each other's.
+ */
+export function shortSources(
+  before: TiersFile["sources"],
+  files: Record<string, number>,
+): string[] {
+  const ids = new Map(Object.entries(SOURCES).map(([id, info]) => [info.name, id]));
+  return before
+    .flatMap((source) => {
+      const id = ids.get(source.name);
+      return id === undefined ? [] : [{ source, id }];
+    })
+    .filter(({ source, id }) => (files[id] ?? 0) < source.files)
+    .map(({ source, id }) => `${source.name} ${files[id] ?? 0} of ${source.files}`);
+}
+
 async function main(): Promise<void> {
   const { values } = parseArgs({
     options: {
@@ -468,10 +487,7 @@ async function main(): Promise<void> {
   // Unattended, a source that came up short must not quietly thin the table: the table stays.
   if (values.strict && existsSync(values.out)) {
     const before = (JSON.parse(readFileSync(values.out, "utf8")) as TiersFile).sources;
-    const short = before
-      .map((source, i) => ({ source, id: Object.keys(SOURCES)[i] ?? source.name }))
-      .filter(({ source, id }) => (loaded.files[id] ?? 0) < source.files)
-      .map(({ source, id }) => `${source.name} ${loaded.files[id] ?? 0} of ${source.files}`);
+    const short = shortSources(before, loaded.files);
     if (short.length)
       throw new Error(`fewer files read than ${values.out} was built from: ${short.join(", ")}`);
   }

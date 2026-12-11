@@ -2051,7 +2051,7 @@ at the pick.
   thirds and all the way from the best model down to the floor. A bar is
   one-sided: a model clears it by being at least that good, so a model at
   the front that is also cheap is a candidate at every level. Four levels
-  and no more: agents asked to pick a level from a draft of this
+  over the floor and no more: agents asked to pick a level from a draft of this
   interface guessed at the bottom when the count was open. Without a
   floor in the table the bars are one `method.step` apart (twice the
   median error).
@@ -2137,6 +2137,23 @@ at the pick.
 - A pick is `select` with `available` set to "some agent can run this
   entry", so the levels count down from the best model the agents here
   offer.
+- An unstated entry is not run at an effort the table measured by name.
+  Unstated runs at the API default, and the table often holds that very
+  setting as its own entry, far lower: GPT-6.2 Astra is 1.74 unstated
+  (BenchLM's results, whose settings nobody states) and 1.39 at `medium`;
+  for 29 models the two sat at different levels on 2026-12-11. A pick
+  must run what it was picked on, so where the entry at that effort
+  exists it is the one that stands for the setting.
+- With `agents` (a pick narrowed to one agent) the levels still count
+  down from the best model any agent here runs: `frontier` from an agent
+  with nothing at the frontier is an error, not that agent's best model.
+- A name in `avoid` is a model under any spelling, in any case, or a lab
+  (`namedModels`); the offers of agents out of tokens still say which
+  model a name is. A name that means none is reported (`avoidUnknown`)
+  and refused with `strict`: passed on as it was, it matched nothing and
+  "not like X" avoided nothing.
+- An agent's offers of one model are kept per plan (the provider path of
+  the value), so one plan out of tokens leaves the other.
 - The effort is always set where the agent has an effort option. An
   entry with a stated effort needs an agent that offers that value. An
   entry with none (`unknown`) is run at the model's API default
@@ -2177,7 +2194,9 @@ at the pick.
   often "Internal error"), or a reply of at most 300 characters that
   matches, since some agents end the turn normally and say it in text. A
   longer reply is never read: an agent working on rate limiting writes
-  these words all day. A match writes a mark,
+  these words all day. A reply counts only from a turn that ran no tool,
+  and only when it says an allowance is spent: "added retry on 429
+  responses" at the end of a turn's work marked the agent at first. A match writes a mark,
   `~/.herdr/swarm/limits/<agent>.json`, for the time the text states
   ("in 2 hours", "resets at 3pm"), else an hour for an allowance and
   five minutes for a rate limit, a week at most. Its scope is the

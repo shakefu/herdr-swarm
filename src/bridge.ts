@@ -751,9 +751,14 @@ export class Bridge {
         .filter((entry) => entry.turn === turn && entry.role === "agent")
         .map((entry) => entry.text)
         .join("");
+      // A reply is read only from a turn that did nothing else: an agent that ran tools and
+      // then says "added retry on 429 responses" has done its work, not hit a limit.
+      const worked = this.store.state.transcript.some(
+        (entry) => entry.turn === turn && entry.role === "tool",
+      );
       const limit = turnLimit({
         error: failure,
-        reply: stopReason === "cancelled" ? null : reply,
+        reply: stopReason === "cancelled" || worked ? null : reply,
       });
       if (limit) {
         const mark = markLimited(this.app, model, limit.minutes, limit.message);

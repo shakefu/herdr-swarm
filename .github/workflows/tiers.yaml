@@ -45,17 +45,27 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if git diff --quiet -- data/tiers.json; then
+          # The date in the file changes every run: what counts is the entries and what they were read from.
+          git show HEAD:data/tiers.json > /tmp/before.json
+          if node -e '
+            const read = (file) => {
+              const { entries, similarity, sources } = JSON.parse(require("fs").readFileSync(file, "utf8"));
+              return JSON.stringify({ entries, similarity, sources });
+            };
+            process.exit(read("/tmp/before.json") === read("data/tiers.json") ? 0 : 1);
+          '; then
             echo "no change"
             exit 0
           fi
-          branch="chore/model-table-$(date -u +%Y-%m-%d)"
+          # One branch, so a rebuild updates the pull request that is open and does not open another.
+          branch="chore/model-table"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git switch -c "$branch"
           git add data/tiers.json
           git commit -m "chore(tiers): rebuild the model table"
           git push --force -u origin "$branch"
-          gh pr view "$branch" >/dev/null 2>&1 ||
+          # Open only: a merged or closed one on this branch is last time's.
+          [ "$(gh pr list --head "$branch" --state open --json number --jq length)" != "0" ] ||
             gh pr create --title "chore(tiers): rebuild the model table" \
               --body "The weekly rebuild of \`data/tiers.json\` from the benchmark sources (\`script/tiers --strict\`). CI does not run on a pull request opened by this workflow's token: close and reopen it to start the checks."

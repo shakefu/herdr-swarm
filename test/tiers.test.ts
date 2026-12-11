@@ -8,6 +8,7 @@ import { describe, expect, it } from "vitest";
 import {
   buildEntries,
   distinct,
+  shortSources,
   similarity,
   type TierEntry,
   type TiersFile,
@@ -30,6 +31,7 @@ import {
   nameEffort,
   epochModel,
   loadSources,
+  SOURCES,
   parseArena,
   parseBenchlm,
   parseBenchlmEfforts,
@@ -61,6 +63,12 @@ describe("model names", () => {
     expect(modelKey("mistral-medium-2604")).toBe("mistral-medium-2604");
     expect(modelKey("mistral-medium-2508")).toBe("mistral-medium-2508");
     expect(modelKey("claude-haiku-4-5-20251001")).toBe("claude-haiku-4-5");
+    // One model that sources spell in two orders, or two ways.
+    expect(modelKey("claude-4.1-opus")).toBe("claude-opus-4-1");
+    expect(modelKey("Kimi 3.1 Pro")).toBe("kimi-k3-1-pro");
+    expect(modelKey("kimi-k3.1-pro")).toBe("kimi-k3-1-pro");
+    expect(modelKey("deepseek-v3p2")).toBe("deepseek-v3-2");
+    expect(modelKey("qwen3-235b-a22b")).toBe("qwen3-235b-a22b");
     // Terminal-Bench names a Claude without its family.
     expect(modelKey("Opus 5.5")).toBe("claude-opus-5-5");
     expect(modelKey("opus")).toBe("opus");
@@ -1293,6 +1301,47 @@ describe("loadSources", () => {
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
+  });
+});
+
+describe("the committed table", () => {
+  const file = JSON.parse(
+    readFileSync(path.join(import.meta.dirname, "..", "data", "tiers.json"), "utf8"),
+  ) as TiersFile;
+
+  it("is one a level can be picked from", () => {
+    const keys = file.entries.map((e) => `${e.model}|${e.effort}`);
+    expect(new Set(keys).size).toBe(keys.length);
+    // Every key is in the one spelling, and nothing nobody can run is in it.
+    expect(file.entries.filter((e) => modelKey(e.model) !== e.model).map((e) => e.model)).toEqual(
+      [],
+    );
+    expect(file.entries.filter((e) => unrunnable(e.model))).toEqual([]);
+    const usable = file.entries.filter((e) => e.error !== null && e.error <= file.method.maxError);
+    expect(usable.length).toBeGreaterThan(200);
+    expect(file.method.floor).not.toBeNull();
+    for (const level of LEVELS) {
+      const picked = select(file, { level, count: 3, random: seeded(1) });
+      expect(picked.picks.length, level).toBe(3);
+      expect(new Set(picked.picks.map((e) => e.lab)).size, level).toBe(3);
+    }
+    // Every source that was read is named, with what it gave.
+    expect(file.sources.filter((s) => s.files === 0).map((s) => s.name)).toEqual([]);
+  });
+
+  it("is checked by name against the one before it under --strict", () => {
+    const before = file.sources;
+    const files = Object.fromEntries(Object.keys(SOURCES).map((id, i) => [id, before[i]!.files]));
+    expect(shortSources(before, files)).toEqual([]);
+    expect(shortSources(before, { ...files, benchlm: 2, tau: 0 })).toEqual([
+      `BenchLM 2 of ${files["benchlm"]}`,
+      `tau-bench 0 of ${files["tau"]}`,
+    ]);
+    // A source no longer in SOURCES, or one new to it, shifts nothing.
+    const without = before.filter((s) => s.name !== "BenchLM");
+    expect(shortSources([{ ...before[0]!, name: "Gone", files: 99 }, ...without], files)).toEqual(
+      [],
+    );
   });
 });
 

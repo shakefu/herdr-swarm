@@ -856,6 +856,9 @@ and `herdr-swarm models` all go through the same pick:
   it, under whatever spelling: `opus`, `gpt-6.1-terra`,
   `zai-coding-plan/glm-5.3`. An agent that has not run here yet offers
   nothing. `frontier` is the best of what the agents here offer.
+- With an agent named, the level means what it means across all agents
+  here: `spawn kimi --level frontier` is an error when Kimi has no model
+  at the frontier, not Kimi's best model.
 - A pick is a draw. Under `frontier`, among the models that clear the
   bar the cheaper are the likelier, so repeated spawns spread over the
   agents and plans here instead of landing on one.
@@ -868,12 +871,15 @@ and `herdr-swarm models` all go through the same pick:
   like models are left one is picked and the result says so.
 - `--fast` (`fast`) prefers the quicker models over the bar; price still
   counts. Not at `frontier`.
+- `--avoid` takes a model under any usual spelling, or a lab
+  (`anthropic`). A name that means neither is reported, since nothing is
+  avoided for it.
 - `--strict` (`strict`), with `--avoid`: fail rather than pick a model
-  like one to avoid. Without it such a model is picked when nothing else
+  like one to avoid, or when a name to avoid means no model. Without it such a model is picked when nothing else
   is left, and the result says so.
 - An agent that is out of tokens is left out. When a turn fails with a
-  usage-limit or rate-limit message, or ends with a short reply that is
-  only such a notice, the bridge writes a mark to
+  usage-limit or rate-limit message, or does nothing but give a short
+  reply saying its allowance is spent, the bridge writes a mark to
   `~/.herdr/swarm/limits/<agent>.json`: until the reset the agent stated,
   else an hour (five minutes for a rate limit). The mark covers the plan
   the model was on (`zai-coding-plan` of `zai-coding-plan/glm-5.3`), or

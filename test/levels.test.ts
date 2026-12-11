@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { AgentCache } from "../src/agents.ts";
 import {
   effortFor,
+  namedModels,
   offersOf,
   pickRuns,
   runnable,
@@ -203,14 +204,81 @@ describe("levels", () => {
       "codex-acp gpt-6.1-sol",
       "opencode zai-coding-plan/glm-5.3",
     ]);
-    // Only the reseller's Opus is left for opencode: asked for, it is run with no effort to set.
+    // Narrowed to one agent the levels stay where they are: opencode's own plans hold nothing
+    // at the frontier, and its best model is not passed off as one.
     const only: PickRequest = { level: "frontier", agents: ["opencode"], random };
-    expect(pickRuns(file, offers, only).runs[0]).toMatchObject({ key: "glm-5-3" });
+    expect(pickRuns(file, offers, only)).toMatchObject({ runs: [], short: 1 });
+    expect(pickRuns(file, offers, { ...only, level: "cheap" }).runs[0]).toMatchObject({
+      key: "glm-5-3",
+    });
+    // The reseller's Opus is at the frontier: asked for, it is run with no effort to set.
     expect(pickRuns(file, offers, { ...only, resellers: true }).runs[0]).toMatchObject({
       model: "openrouter/anthropic/claude-opus-5.5",
       effort: null,
       measuredAt: "unknown",
     });
+  });
+
+  it("does not run an unstated entry at an effort the table measured on its own", () => {
+    const [claude] = offers;
+    const unstated = file.entries.find(
+      (e) => e.model === "claude-opus-5-5" && e.effort === "unknown",
+    )!;
+    // Unstated runs at medium; with a `medium` entry in the table, that entry is what medium is.
+    expect(effortFor(unstated, claude!, new Set(["claude-opus-5-5|max"]))).toBe("medium");
+    expect(effortFor(unstated, claude!, new Set(["claude-opus-5-5|medium"]))).toBeUndefined();
+    const measured: TiersFile = {
+      ...file,
+      entries: [...file.entries, entry("claude-opus-5-5", "anthropic", "medium", 1.0, 1)],
+    };
+    const rows = runnable(measured, offers).filter((r) => r.key === "claude-opus-5-5");
+    expect(rows.map((r) => `${r.effort} measured at ${r.measuredAt}`)).toEqual([
+      "max measured at max",
+      "medium measured at medium",
+      "low measured at low",
+    ]);
+  });
+
+  it("finds the models a name to avoid means, and says which names mean none", () => {
+    expect(namedModels(file, offers, ["Opus", "GPT-6.1 Sol", "kimi-code/K3.1-pro"])).toEqual({
+      models: ["claude-opus-5-5", "gpt-6-1-sol", "kimi-k3-1-pro"],
+      unknown: [],
+    });
+    // A lab, or a model's family name, is all of that lab's models.
+    expect(namedModels(file, offers, ["Anthropic"]).models.sort()).toEqual([
+      "claude-4-1-opus",
+      "claude-opus-5-5",
+    ]);
+    expect(namedModels(file, offers, ["claude-opus"]).models).toHaveLength(2);
+    expect(namedModels(file, offers, ["nonsense", "x-9"])).toEqual({
+      models: [],
+      unknown: ["nonsense", "x-9"],
+    });
+    const random = seeded(7);
+    const loose = pickRuns(file, offers, { level: "cheap", avoid: ["nonsense"], random });
+    expect(loose.avoidUnknown).toEqual(["nonsense"]);
+    expect(() =>
+      pickRuns(file, offers, { level: "cheap", avoid: ["nonsense"], strict: true, random }),
+    ).toThrow(/no model or lab found for nonsense/);
+    // An agent out of tokens offers nothing, and its spelling still names the model.
+    const rest = offers.filter((o) => o.agent !== "claude-acp");
+    const strict: PickRequest = { level: "cheap", avoid: ["opus"], strict: true, random };
+    expect(() => pickRuns(file, rest, strict)).toThrow(/no model or lab found for opus/);
+    expect(pickRuns(file, rest, strict, offers).avoidUnknown).toEqual([]);
+  });
+
+  it("keeps each plan's offer of one model: one out of tokens leaves the other", () => {
+    const two = offersOf(file, [
+      cache(
+        "opencode",
+        [
+          ["zai-coding-plan/glm-5.3", "Z.AI/GLM 5.3"],
+          ["zhipuai/glm-5.3", "Zhipu/GLM 5.3"],
+        ],
+        [],
+      ),
+    ]);
+    expect(two.map((o) => o.value)).toEqual(["zai-coding-plan/glm-5.3", "zhipuai/glm-5.3"]);
   });
 
   it("picks unlike a model named as an agent spells it, and says when it runs short", () => {
