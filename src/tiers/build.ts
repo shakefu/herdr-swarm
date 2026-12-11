@@ -110,7 +110,7 @@ export function floorAbility(
   const points = new Map<string, Array<[number, number]>>();
   for (const o of observations) {
     const at = ability.get(unitKey(o.model, o.effort));
-    if (at === undefined || !LONG_AGENTIC.test(o.bench)) continue;
+    if (at === undefined || o.raw || !LONG_AGENTIC.test(o.bench)) continue;
     points.set(o.bench, [...(points.get(o.bench) ?? []), [at, logit(o.score)]]);
   }
   const lines = [...points.values()]
@@ -276,7 +276,7 @@ export function buildEntries(
   // A model no source dates cannot be told from an old one, so it is left out.
   const recent = loaded.observations.filter((o) => (released.get(o.model) ?? "") >= opts.since);
   const scores = byFamily(
-    table(recent, (o) => logit(o.score)),
+    table(recent, (o) => (o.raw ? o.score : logit(o.score))),
     true,
     ABILITY.minUnits,
   );
@@ -291,7 +291,7 @@ export function buildEntries(
   // What a passed task costs. A score of zero would make it infinite; 2% is the least it counts as.
   const successCost = fitFactor(
     priced(
-      (o) => (o.cost ? Math.log10(o.cost / Math.max(o.score, 0.02)) : undefined),
+      (o) => (o.cost && !o.raw ? Math.log10(o.cost / Math.max(o.score, 0.02)) : undefined),
       recent.filter((o) => CODING_FAMILIES.has(familyOf(o.bench))),
     ),
     { ...offsets, minBenches: 2 },

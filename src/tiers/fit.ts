@@ -13,8 +13,13 @@ export interface Observation {
   effort: string;
   /** Benchmark id, unique across sources. */
   bench: string;
-  /** A share in 0..1; a result on any other scale never becomes an Observation. */
+  /** A share in 0..1, or with `raw` a number on the benchmark's own scale where higher is better. */
   score: number;
+  /**
+   * `score` is a rating or an index, not a share: it is compared within its
+   * benchmark as it is, and is nobody's pass rate.
+   */
+  raw?: boolean;
   /** US dollars for one task, when the source measured it. */
   cost?: number;
   /** Seconds for one task, when the source measured it. */

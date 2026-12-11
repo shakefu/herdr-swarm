@@ -1884,22 +1884,39 @@ picks from it.
   the same model spans a wide range across its efforts, at very different
   cost. The effort is `unknown` where a source does not state it, which
   in practice is the model's default.
-- Sources (`src/tiers/sources.ts`): Epoch AI's Benchmarking Hub (a ZIP of
-  one CSV per benchmark, keyed `<model>_<effort>`), Vals AI (no export:
-  each benchmark page carries its table as an Astro island's props, with
-  cost and latency per test), both CC BY 4.0, and BenchLM (JSON of
-  results other people published, one per model with no effort stated;
-  what it restates from Vals is read from Vals instead). BenchLM is CC
-  BY-NC 4.0, so `data/tiers.json` is not for commercial use while it is
-  a source; taking it out is one entry in `SOURCES`. Two more carry the
-  time a task takes beside its score: Terminal-Bench's leaderboard page
-  (rows in the page data, one per agent, model and effort, with dollars
-  and seconds per trial) and LiveBench (a CSV of scores per category and
-  one of seconds in model calls per task). Neither states a licence.
-  Only results that
-  are a share or a percentage are used. A page or file that changes shape
-  yields nothing, and the build fails under fifty entries rather than
-  write a thin table.
+- Sources (`src/tiers/sources.ts`), twelve, each fetched whole into
+  `.cache/tiers` and parsed from there:
+  - Epoch AI's Benchmarking Hub: a ZIP of one CSV per benchmark, keyed
+    `<model>_<effort>`. CC BY 4.0.
+  - Vals AI: no export; each benchmark page carries its table as an Astro
+    island's props, with cost and latency per test. CC BY 4.0.
+  - BenchLM: JSON of results other people published, one per model with
+    no effort stated. CC BY-NC 4.0, so `data/tiers.json` is not for
+    commercial use while it is a source; taking it out is one entry in
+    `SOURCES`.
+  - Terminal-Bench's leaderboard page (rows per agent, model and effort,
+    with dollars and seconds per trial) and LiveBench (scores per
+    category, and seconds in model calls per task).
+  - Arena, from its Hugging Face dataset: ratings from people's votes
+    (text by nine categories, web development) and measures from real
+    agent sessions (task outcome, bash reliability, steerability, tool
+    hallucination). CC BY 4.0.
+  - SWE-rebench: issues newer than the models, so none can have seen
+    them; with the dollars of a task.
+  - OpenRouter's export of its own runs of two benchmarks through each
+    provider, with dollars and seconds. CC BY 4.0.
+  - tau-bench's public submissions: keeping to a policy over tools with
+    a simulated customer, with the effort stated.
+  - Vectara's hallucination leaderboard (Apache-2.0), Lech Mazur's
+    writing ratings and SimpleBench: one table each, of things the rest
+    do not measure.
+
+  The others state no licence. A result is a share or a percentage, or
+  marked `raw` (a rating or an index, higher better), which is compared
+  within its benchmark as it is and is never a pass rate. A page or file
+  that changes shape yields nothing; a source that cannot be fetched is
+  reported and skipped; and the build fails under fifty entries rather
+  than write a thin table.
 - Names: `modelKey` gives one spelling across sources (lower case, no
   vendor prefix, `.` and `_` as `-`, no snapshot date). The same key is
   what a model name an agent offers is matched against. `labKey` does the

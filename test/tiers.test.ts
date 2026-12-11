@@ -14,12 +14,20 @@ import {
 } from "../src/tiers/fit.ts";
 import { LEVELS, parseLevel, select, standings } from "../src/tiers/select.ts";
 import {
+  nameEffort,
+  parseArena,
   parseBenchlm,
   parseCsv,
   parseEpoch,
   parseLivebench,
+  parseMazur,
+  parseOpenrouter,
+  parseRebench,
+  parseSimplebench,
+  parseTau,
   parseTbench,
   parseVals,
+  parseVectara,
 } from "../src/tiers/sources.ts";
 
 describe("model names", () => {
@@ -713,5 +721,185 @@ describe("sources", () => {
       { model: "claude-opus-5-5", effort: "unknown", bench: "vals:tb", score: 0.65 },
     ]);
     expect(parseVals("tb", "<p>no table</p>").observations).toEqual([]);
+  });
+
+  it("takes an effort off a name however a leaderboard writes it", () => {
+    expect(nameEffort("Opus 5 [high]")).toEqual({ name: "Opus 5", effort: "high" });
+    expect(nameEffort("Claude Fable 5.2 (Max)")).toEqual({
+      name: "Claude Fable 5.2",
+      effort: "max",
+    });
+    expect(nameEffort("gpt-5.5-2026-04-23-xhigh")).toEqual({
+      name: "gpt-5.5-2026-04-23",
+      effort: "xhigh",
+    });
+    expect(nameEffort("Qwen 3.6 Max (preview)")).toEqual({
+      name: "Qwen 3.6 Max (preview)",
+      effort: "unknown",
+    });
+    expect(nameEffort("glm-5.3")).toEqual({ name: "glm-5.3", effort: "unknown" });
+  });
+
+  it("reads an Arena board as it is, turned over when rank 1 is the lowest", () => {
+    const rating = JSON.stringify([
+      { model_name: "Gemini 4 Carbon (High)", organization: "google", rating: 1538.9, rank: 1 },
+      { model_name: "GLM-5.3", organization: "zai", rating: 1400, rank: 2 },
+      { model_name: "No Rank", rating: 1500 },
+    ]);
+    const board = parseArena("text", "overall", rating);
+    expect(board.observations).toEqual([
+      {
+        model: "gemini-4-carbon",
+        effort: "high",
+        bench: "arena:text-overall",
+        score: 1538.9,
+        raw: true,
+      },
+      { model: "glm-5-3", effort: "unknown", bench: "arena:text-overall", score: 1400, raw: true },
+    ]);
+    expect(board.labs.get("glm-5-3")).toBe("zhipu");
+    const faults = JSON.stringify([
+      { model_name: "A One", score: 0.01, rank: 1, cost_per_task_p50: 3 },
+      { model_name: "B Two", score: 0.2, rank: 2 },
+    ]);
+    expect(parseArena("agent_tool_hallucination", "overall", faults).observations).toEqual([
+      {
+        model: "a-one",
+        effort: "unknown",
+        bench: "arena:agent_tool_hallucination-overall",
+        score: -0.01,
+        raw: true,
+        cost: 3,
+      },
+      {
+        model: "b-two",
+        effort: "unknown",
+        bench: "arena:agent_tool_hallucination-overall",
+        score: -0.2,
+        raw: true,
+      },
+    ]);
+    expect(parseArena("text", "overall", "not json").observations).toEqual([]);
+  });
+
+  it("reads SWE-rebench's items at each one's whole window, models only", () => {
+    const item = (modelName: string, type: string, rate: number) => ({
+      modelId: `${modelName}__tools`,
+      modelName,
+      release: { date: "2026-07-24" },
+      taskRangeTimestamp: { from: 10, to: 30 },
+      meta: { developer: "anthropic", instance_type: type },
+      rangeStats: {
+        all: {
+          "10:20": { resolvedRate: 100, instanceCosts: 9 },
+          "10:30": { resolvedRate: rate, instanceCosts: 5.4 },
+        },
+      },
+    });
+    const data = {
+      problems: [{ a: "]" }],
+      items: [item("Opus 5 [high]", "model", 62.5), item("Cursor", "agent", 70)],
+    };
+    const html = `<script>self.__next_f.push([1,"${JSON.stringify(data).slice(1, -1).replaceAll('"', '\\"')}"])</script>`;
+    const loaded = parseRebench(html);
+    expect(loaded.observations).toEqual([
+      {
+        model: "claude-opus-5",
+        effort: "high",
+        bench: "rebench:swe-rebench",
+        score: 0.625,
+        cost: 5.4,
+      },
+    ]);
+    expect(loaded.released.get("claude-opus-5")).toBe("2026-07-24");
+    expect(loaded.labs.get("claude-opus-5")).toBe("anthropic");
+    expect(parseRebench("<p>moved</p>").observations).toEqual([]);
+  });
+
+  it("takes the best provider's run of each model from OpenRouter's export", () => {
+    const row = (provider: string, accuracy: number, ms: number) => ({
+      benchmark: "gpqa_diamond",
+      model_slug: "openai/gpt-oss-120b",
+      provider_name: provider,
+      accuracy,
+      avg_cost_per_task_usd: 0.01,
+      avg_duration_per_task_ms: ms,
+    });
+    const json = JSON.stringify({ rows: [row("Cerebras", 0.59, 11300), row("Groq", 0.77, 63800)] });
+    const loaded = parseOpenrouter(json);
+    expect(loaded.observations).toEqual([
+      {
+        model: "gpt-oss-120b",
+        effort: "unknown",
+        bench: "openrouter:gpqa_diamond",
+        score: 0.77,
+        cost: 0.01,
+        latency: 63.8,
+      },
+    ]);
+    expect(loaded.labs.get("gpt-oss-120b")).toBe("openai");
+    expect(parseOpenrouter("{}").observations).toEqual([]);
+  });
+
+  it("reads a tau-bench submission per domain, and no custom agent's", () => {
+    const submission = {
+      model_name: "Claude Opus 4.7",
+      model_organization: "Anthropic",
+      submission_type: "standard",
+      reasoning_effort: "max",
+      results: {
+        airline: null,
+        banking_knowledge: { pass_1: 40.2, cost: null },
+        retail: { pass_1: 80, cost: 0.4 },
+      },
+      model_release: { release_date: "2026-04-16" },
+    };
+    const loaded = parseTau(JSON.stringify(submission));
+    expect(loaded.observations).toEqual([
+      { model: "claude-opus-4-7", effort: "max", bench: "tau:tau-banking_knowledge", score: 0.402 },
+      { model: "claude-opus-4-7", effort: "max", bench: "tau:tau-retail", score: 0.8, cost: 0.4 },
+    ]);
+    expect(loaded.released.get("claude-opus-4-7")).toBe("2026-04-16");
+    expect(
+      parseTau(JSON.stringify({ ...submission, submission_type: "custom" })).observations,
+    ).toEqual([]);
+    expect(familyOf("tau:tau-retail")).toBe("tau");
+  });
+
+  it("reads the three small leaderboards", () => {
+    const vectara = [
+      "|Model|Hallucination Rate|Factual Consistency Rate|Answer Rate|",
+      "|----|----:|----:|----:|",
+      "|openai/gpt-5.4-nano-2026-03-17|3.1 %|96.9 %|100.0 %|",
+      "not a row",
+    ].join("\n");
+    expect(parseVectara(vectara).observations).toEqual([
+      { model: "gpt-5-4-nano", effort: "unknown", bench: "vectara:hallucination", score: 0.969 },
+    ]);
+    const mazur = "rank,llm,thurstone_rating\n1,claude-opus-5-xhigh,4.16\n2,glm-5.3,3.47\n";
+    expect(parseMazur(mazur).observations).toEqual([
+      { model: "claude-opus-5", effort: "xhigh", bench: "mazur:writing", score: 4.16, raw: true },
+      { model: "glm-5-3", effort: "unknown", bench: "mazur:writing", score: 3.47, raw: true },
+    ]);
+    const simple = `const leaderboardData = [
+      { rank: "-", model: "Highest Human Score*", score: "95.4%", organization: "" },
+      { rank: "1st", model: "Claude Fable 5.2", score: "75%", organization: "Anthropic", dateAdded: "2026-11-10" },
+    ];`;
+    const loaded = parseSimplebench(simple);
+    expect(loaded.observations).toEqual([
+      {
+        model: "claude-fable-5-2",
+        effort: "unknown",
+        bench: "simplebench:simplebench",
+        score: 0.75,
+      },
+    ]);
+    expect(loaded.labs.get("claude-fable-5-2")).toBe("anthropic");
+  });
+
+  it("keeps SWE-rebench apart from the SWE-bench family", () => {
+    expect(familyOf("rebench:swe-rebench")).toBe("swerebench");
+    expect(familyOf("benchlm:sweRebench")).toBe("swerebench");
+    expect(familyOf("benchlm:sweVerified")).toBe("swebench");
   });
 });

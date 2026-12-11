@@ -12,7 +12,9 @@ const STEMS: Array<[RegExp, string]> = [
   [/deepswe/, "deepswe"],
   [/frontierswe/, "frontierswe"],
   [/frontiercode/, "frontiercode"],
-  [/swe(bench|verified|pro|multi|rebench)|^swe$/, "swebench"],
+  // SWE-rebench is not one of these: its tasks are new each month, which is the point of it.
+  [/swerebench/, "swerebench"],
+  [/swe(bench|verified|pro|multi)|^swe$/, "swebench"],
   [/cursorbench/, "cursorbench"],
   [/arcagi|arcai/, "arcagi"],
   [/frontiermath/, "frontiermath"],

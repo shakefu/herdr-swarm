@@ -42,7 +42,67 @@ export const SOURCES = {
     url: "https://livebench.ai",
     license: "not stated",
   },
+  arena: {
+    name: "Arena",
+    url: "https://huggingface.co/datasets/lmarena-ai/leaderboard-dataset",
+    license: "CC BY 4.0",
+  },
+  rebench: {
+    name: "SWE-rebench",
+    url: "https://swe-rebench.com",
+    license: "not stated",
+  },
+  openrouter: {
+    name: "OpenRouter",
+    url: "https://openrouter.ai/api/v1/datasets/exports/benchmark-leaderboard/latest.json",
+    license: "CC BY 4.0",
+  },
+  tau: {
+    name: "tau-bench",
+    url: "https://sierra-tau-bench-public.s3.us-west-2.amazonaws.com/submissions",
+    license: "not stated",
+  },
+  vectara: {
+    name: "Vectara hallucination leaderboard",
+    url: "https://raw.githubusercontent.com/vectara/hallucination-leaderboard/main/README.md",
+    license: "Apache-2.0",
+  },
+  mazur: {
+    name: "Lech Mazur's writing benchmark",
+    url: "https://raw.githubusercontent.com/lechmazur/writing/main/data/leaderboard.csv",
+    license: "not stated",
+  },
+  simplebench: {
+    name: "SimpleBench",
+    url: "https://simple-bench.com/static/js/leaderboard-data.js",
+    license: "not stated",
+  },
 } satisfies Record<string, SourceInfo>;
+
+/**
+ * What is read of Arena: `[config, category]`. Its text board has a
+ * category per language and per industry as well; those are one crowd's
+ * votes cut finer, and are left.
+ */
+const ARENA: Array<[string, string]> = [
+  ...[
+    "overall",
+    "coding",
+    "creative_writing",
+    "instruction_following",
+    "hard_prompts",
+    "expert",
+    "multi_turn",
+    "longer_query",
+    "math",
+  ].map((category): [string, string] => ["text", category]),
+  ["webdev", "overall"],
+  ["agent", "overall"],
+  ["agent_bash_reliability", "overall"],
+  ["agent_steerability", "overall"],
+  ["agent_task_outcome", "overall"],
+  ["agent_tool_hallucination", "overall"],
+];
 
 /** What a result set also says about its models. */
 export interface Loaded {
@@ -64,56 +124,112 @@ async function download(url: string): Promise<Buffer> {
   return Buffer.from(await response.arrayBuffer());
 }
 
-/** Fetch every source into `cache`; `unzip` must be on the PATH. */
+const pause = (ms: number): Promise<void> => new Promise((done) => setTimeout(done, ms));
+
+/**
+ * Fetch every source into `cache`; `unzip` must be on the PATH. A source
+ * that fails is reported and left as the cache has it: one site being
+ * down should cost that site's results for a week, not the build. The
+ * build counts what it read of each and refuses to write a thin table.
+ */
 export async function fetchSources(cache: string): Promise<void> {
-  const epoch = path.join(cache, "epoch");
-  mkdirSync(epoch, { recursive: true });
-  const zip = path.join(cache, "epoch.zip");
-  writeFileSync(zip, await download(SOURCES.epoch.url));
-  execFileSync("unzip", ["-oq", zip, "-d", epoch]);
-
-  const benchlm = path.join(cache, "benchlm");
-  mkdirSync(benchlm, { recursive: true });
-  for (const file of ["models.json", "benchmarks.json"])
-    writeFileSync(path.join(benchlm, file), await download(`${SOURCES.benchlm.url}/${file}`));
-
-  const tbench = path.join(cache, "tbench");
-  mkdirSync(tbench, { recursive: true });
-  writeFileSync(path.join(tbench, "leaderboard.html"), await download(SOURCES.tbench.url));
-
-  // LiveBench names a folder per release; the newest is the largest date its script mentions.
-  const livebench = path.join(cache, "livebench");
-  mkdirSync(livebench, { recursive: true });
-  const home = (await download(SOURCES.livebench.url)).toString("utf8");
-  const script = /src="\.?\/?(static\/js\/main\.[^"]+\.js)"/.exec(home)?.[1];
-  if (!script) throw new Error("livebench: no main script on the home page");
-  const bundle = (await download(`${SOURCES.livebench.url}/${script}`)).toString("utf8");
-  const release = [...bundle.matchAll(/\b20\d{6}\b/g)]
-    .map((m) => m[0])
-    .sort()
-    .at(-1);
-  if (!release) throw new Error("livebench: no release in its script");
-  for (const file of ["table.csv", "llm_time.csv"])
-    writeFileSync(
-      path.join(livebench, file),
-      await download(`${SOURCES.livebench.url}/data/${release}/${file}`),
-    );
-
-  const vals = path.join(cache, "vals");
-  mkdirSync(vals, { recursive: true });
-  const index = (await download(SOURCES.vals.url)).toString("utf8");
-  const slugs = new Set(
-    [...index.matchAll(/href="\/benchmarks\/([a-z0-9_.-]+)"/g)].map((m) => m[1]),
-  );
-  for (const slug of slugs) {
-    if (!slug) continue;
+  const dir = (name: string): string => {
+    mkdirSync(path.join(cache, name), { recursive: true });
+    return path.join(cache, name);
+  };
+  const save = async (file: string, url: string): Promise<void> =>
+    writeFileSync(file, await download(url));
+  const steps: Record<keyof typeof SOURCES, () => Promise<void>> = {
+    epoch: async () => {
+      const zip = path.join(cache, "epoch.zip");
+      await save(zip, SOURCES.epoch.url);
+      execFileSync("unzip", ["-oq", zip, "-d", dir("epoch")]);
+    },
+    benchlm: async () => {
+      for (const file of ["models.json", "benchmarks.json"])
+        await save(path.join(dir("benchlm"), file), `${SOURCES.benchlm.url}/${file}`);
+    },
+    tbench: () => save(path.join(dir("tbench"), "leaderboard.html"), SOURCES.tbench.url),
+    livebench: async () => {
+      // LiveBench names a folder per release; the newest is the largest date its script mentions.
+      const home = (await download(SOURCES.livebench.url)).toString("utf8");
+      const script = /src="\.?\/?(static\/js\/main\.[^"]+\.js)"/.exec(home)?.[1];
+      if (!script) throw new Error("no main script on the home page");
+      const bundle = (await download(`${SOURCES.livebench.url}/${script}`)).toString("utf8");
+      const release = [...bundle.matchAll(/\b20\d{6}\b/g)]
+        .map((m) => m[0])
+        .sort()
+        .at(-1);
+      if (!release) throw new Error("no release in its script");
+      for (const file of ["table.csv", "llm_time.csv"])
+        await save(
+          path.join(dir("livebench"), file),
+          `${SOURCES.livebench.url}/data/${release}/${file}`,
+        );
+    },
+    vals: async () => {
+      const index = (await download(SOURCES.vals.url)).toString("utf8");
+      const slugs = new Set(
+        [...index.matchAll(/href="\/benchmarks\/([a-z0-9_.-]+)"/g)].map((m) => m[1]),
+      );
+      for (const slug of slugs) {
+        if (!slug) continue;
+        try {
+          await save(path.join(dir("vals"), `${slug}.html`), `${SOURCES.vals.url}/${slug}`);
+        } catch (error) {
+          // One page missing costs one benchmark; the build reports how many it read.
+          console.error(
+            `skip vals/${slug}: ${error instanceof Error ? error.message : String(error)}`,
+          );
+        }
+        await pause(250);
+      }
+    },
+    arena: async () => {
+      // The dataset is Parquet; Hugging Face's viewer serves the same rows as JSON, a hundred at a time.
+      const rows =
+        "https://datasets-server.huggingface.co/filter?dataset=lmarena-ai/leaderboard-dataset";
+      for (const [config, category] of ARENA) {
+        const all: unknown[] = [];
+        for (let offset = 0; ; offset += 100) {
+          const where = encodeURIComponent(`"category"='${category}'`);
+          const page = JSON.parse(
+            (
+              await download(
+                `${rows}&config=${config}&split=latest&where=${where}&offset=${offset}&length=100`,
+              )
+            ).toString("utf8"),
+          ) as { rows?: Array<{ row: unknown }>; num_rows_total?: number };
+          all.push(...(page.rows ?? []).map((r) => r.row));
+          if (!page.rows?.length || all.length >= (page.num_rows_total ?? 0)) break;
+          await pause(150);
+        }
+        writeFileSync(path.join(dir("arena"), `${config}-${category}.json`), JSON.stringify(all));
+      }
+    },
+    rebench: () => save(path.join(dir("rebench"), "index.html"), SOURCES.rebench.url),
+    openrouter: () =>
+      save(path.join(dir("openrouter"), "leaderboard.json"), SOURCES.openrouter.url),
+    tau: async () => {
+      const manifest = await download(`${SOURCES.tau.url}/manifest.json`);
+      writeFileSync(path.join(dir("tau"), "manifest.json"), manifest);
+      const { submissions } = JSON.parse(manifest.toString("utf8")) as { submissions?: string[] };
+      for (const id of submissions ?? []) {
+        if (!/^[\w.-]+$/.test(id)) continue;
+        await save(path.join(dir("tau"), `${id}.json`), `${SOURCES.tau.url}/${id}/submission.json`);
+      }
+    },
+    vectara: () => save(path.join(dir("vectara"), "README.md"), SOURCES.vectara.url),
+    mazur: () => save(path.join(dir("mazur"), "leaderboard.csv"), SOURCES.mazur.url),
+    simplebench: () =>
+      save(path.join(dir("simplebench"), "leaderboard-data.js"), SOURCES.simplebench.url),
+  };
+  for (const [name, step] of Object.entries(steps)) {
     try {
-      writeFileSync(path.join(vals, `${slug}.html`), await download(`${SOURCES.vals.url}/${slug}`));
+      await step();
     } catch (error) {
-      // One page missing costs one benchmark; the build reports how many it read.
-      console.error(`skip vals/${slug}: ${error instanceof Error ? error.message : String(error)}`);
+      console.error(`skip ${name}: ${error instanceof Error ? error.message : String(error)}`);
     }
-    await new Promise((done) => setTimeout(done, 250));
   }
 }
 
@@ -491,6 +607,273 @@ export function parseLivebench(table: string, times: string): Loaded {
   return loaded;
 }
 
+/**
+ * A model name with an effort written onto it, as the leaderboards do:
+ * `Opus 5 [high]`, `Claude Fable 5.2 (Max)`, `gpt-5.5-2026-04-23-xhigh`.
+ * Anything else in brackets (`(Thinking)`, `(preview)`) is left to `modelKey`.
+ */
+export function nameEffort(name: string): { name: string; effort: string } {
+  const match = /^(.*?)(?:\s*[[(]([A-Za-z]+)[\])]|-([a-z]+))$/.exec(name.trim());
+  const effort = (match?.[2] ?? match?.[3] ?? "").toLowerCase();
+  return match && EFFORTS.has(effort) && effort !== "unknown"
+    ? { name: (match[1] ?? "").trim(), effort }
+    : { name: name.trim(), effort: "unknown" };
+}
+
+/** A parser's result under construction: the best result per model and effort, and what it says of the models. */
+function collector(bench: string) {
+  const loaded: Loaded = {
+    observations: [],
+    released: new Map(),
+    names: new Map(),
+    labs: new Map(),
+  };
+  const best = new Map<string, Observation>();
+  return {
+    loaded,
+    add(
+      label: string,
+      score: number,
+      more: {
+        lab?: unknown;
+        released?: unknown;
+        cost?: unknown;
+        latency?: unknown;
+        raw?: boolean;
+        effort?: unknown;
+      } = {},
+    ): void {
+      const split = nameEffort(label);
+      const stated = typeof more.effort === "string" ? more.effort.toLowerCase() : "";
+      const effort = EFFORTS.has(stated) && stated !== "unknown" ? stated : split.effort;
+      let model = modelKey(split.name);
+      // Some boards drop the family name: `Opus 5` is `claude-opus-5` everywhere else.
+      if (/^(opus|sonnet|haiku|fable|mythos)-/.test(model)) model = `claude-${model}`;
+      if (!model || !Number.isFinite(score)) return;
+      if (!loaded.names.has(model)) loaded.names.set(model, split.name);
+      if (typeof more.lab === "string" && more.lab) loaded.labs.set(model, labKey(more.lab));
+      if (typeof more.released === "string" && /^\d{4}-\d\d-\d\d/.test(more.released))
+        loaded.released.set(model, more.released.slice(0, 10));
+      const key = `${model}|${effort}`;
+      if ((best.get(key)?.score ?? -Infinity) >= score) return;
+      best.set(key, {
+        model,
+        effort,
+        bench,
+        score,
+        ...(more.raw ? { raw: true } : {}),
+        ...(typeof more.cost === "number" && more.cost > 0 ? { cost: more.cost } : {}),
+        ...(typeof more.latency === "number" && more.latency > 0 ? { latency: more.latency } : {}),
+      });
+    },
+    done(): Loaded {
+      loaded.observations = [...best.values()];
+      return loaded;
+    },
+  };
+}
+
+type Row = Record<string, unknown>;
+
+/** `JSON.parse`, with null for text that is not JSON: a page that moved is not an error here. */
+function parsed(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
+}
+const rowsOf = (value: unknown): Row[] =>
+  Array.isArray(value) ? value.filter((r): r is Row => !!r && typeof r === "object") : [];
+
+/**
+ * One board of Arena (`lmarena-ai/leaderboard-dataset`): a rating from
+ * people's votes between two answers, or a measure from real agent
+ * sessions. None is a pass rate, so every value is `raw`; a board where
+ * rank 1 has the lowest value (a rate of faults) is turned over. The
+ * agent board also has the median dollars of a task.
+ */
+export function parseArena(config: string, category: string, json: string): Loaded {
+  const out = collector(`arena:${config}-${category}`);
+  const rows = rowsOf(parsed(json));
+  const value = (r: Row): number | null => {
+    const v = r["rating"] ?? r["index_score"] ?? r["score"];
+    return typeof v === "number" ? v : null;
+  };
+  const ranked = rows.filter((r) => value(r) !== null && typeof r["rank"] === "number");
+  const first = ranked.reduce<Row | null>(
+    (a, r) => (!a || Number(r["rank"]) < Number(a["rank"]) ? r : a),
+    null,
+  );
+  const last = ranked.reduce<Row | null>(
+    (a, r) => (!a || Number(r["rank"]) > Number(a["rank"]) ? r : a),
+    null,
+  );
+  const sign = first && last && (value(first) ?? 0) < (value(last) ?? 0) ? -1 : 1;
+  for (const r of ranked)
+    out.add(String(r["model_name"] ?? ""), sign * (value(r) ?? 0), {
+      raw: true,
+      lab: r["organization"],
+      cost: r["cost_per_task_p50"],
+    });
+  return out.done();
+}
+
+/** The JSON value that starts at `text[at]`, an array or an object; null when it does not close. */
+function jsonAt(text: string, at: number): unknown {
+  let depth = 0;
+  let quoted = false;
+  for (let i = at; i < text.length; i++) {
+    const c = text[i];
+    if (quoted) {
+      if (c === "\\") i++;
+      else if (c === '"') quoted = false;
+    } else if (c === '"') quoted = true;
+    else if (c === "[" || c === "{") depth++;
+    else if ((c === "]" || c === "}") && --depth === 0) {
+      try {
+        return JSON.parse(text.slice(at, i + 1));
+      } catch {
+        return null;
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * SWE-rebench's page: GitHub issues newer than the models, so a model
+ * cannot have seen them. Its page data holds an item per model and agent
+ * with results per window of task dates; the window read is the item's
+ * whole one. Products entered as agents are left out.
+ */
+export function parseRebench(html: string): Loaded {
+  const out = collector("rebench:swe-rebench");
+  const text = html.replaceAll('\\"', '"').replaceAll("\\\\", "\\");
+  const start = text.indexOf('"items":[{"modelId"');
+  for (const item of rowsOf(start < 0 ? null : jsonAt(text, start + 8))) {
+    const meta = (item["meta"] ?? {}) as Row;
+    const range = (item["taskRangeTimestamp"] ?? {}) as Row;
+    const all = ((item["rangeStats"] ?? {}) as Row)["all"] as Row | undefined;
+    const stats = all?.[`${String(range["from"])}:${String(range["to"])}`] as Row | undefined;
+    if (meta["instance_type"] !== "model" || typeof stats?.["resolvedRate"] !== "number") continue;
+    out.add(String(item["modelName"] ?? ""), stats["resolvedRate"] / 100, {
+      lab: meta["developer"],
+      released: (item["release"] as Row | undefined)?.["date"],
+      cost: stats["instanceCosts"],
+    });
+  }
+  return out.done();
+}
+
+/**
+ * OpenRouter's benchmark leaderboard export: its own runs of two
+ * benchmarks through each provider of a model, with the dollars and the
+ * seconds of a task. Of a model's providers the best run counts.
+ */
+export function parseOpenrouter(json: string): Loaded {
+  const boards = new Map<string, ReturnType<typeof collector>>();
+  const rows = rowsOf((parsed(json) as Row | null)?.["rows"]);
+  for (const r of rows) {
+    const benchmark = r["benchmark"];
+    const slug = r["model_slug"];
+    if (
+      typeof benchmark !== "string" ||
+      typeof slug !== "string" ||
+      typeof r["accuracy"] !== "number"
+    )
+      continue;
+    const board = boards.get(benchmark) ?? collector(`openrouter:${benchmark}`);
+    boards.set(benchmark, board);
+    const duration = r["avg_duration_per_task_ms"];
+    board.add(slug, r["accuracy"], {
+      lab: slug.split("/")[0],
+      cost: r["avg_cost_per_task_usd"],
+      latency: typeof duration === "number" ? duration / 1000 : undefined,
+    });
+  }
+  return mergeLoaded([...boards.values()].map((board) => board.done()));
+}
+
+function mergeLoaded(parts: Loaded[]): Loaded {
+  const all: Loaded = { observations: [], released: new Map(), names: new Map(), labs: new Map() };
+  for (const part of parts) {
+    all.observations.push(...part.observations);
+    for (const [k, v] of part.released) all.released.set(k, v);
+    for (const [k, v] of part.names) if (!all.names.has(k)) all.names.set(k, v);
+    for (const [k, v] of part.labs) if (!all.labs.has(k)) all.labs.set(k, v);
+  }
+  return all;
+}
+
+/**
+ * One tau-bench submission: an agent keeping to a policy while it serves a
+ * simulated customer with tools, per domain. `pass_1` is the share of
+ * tasks passed in one try. A custom agent's entry is not a model's result.
+ */
+export function parseTau(json: string): Loaded {
+  const file = (parsed(json) ?? {}) as Row;
+  if (file["submission_type"] !== "standard" || typeof file["model_name"] !== "string")
+    return mergeLoaded([]);
+  const boards: Loaded[] = [];
+  for (const [domain, result] of Object.entries((file["results"] ?? {}) as Row)) {
+    const pass = (result as Row | null)?.["pass_1"];
+    if (typeof pass !== "number") continue;
+    const board = collector(`tau:tau-${domain}`);
+    board.add(file["model_name"], pass / 100, {
+      effort: file["reasoning_effort"],
+      lab: file["model_organization"],
+      released: (file["model_release"] as Row | undefined)?.["release_date"],
+      cost: (result as Row)["cost"],
+    });
+    boards.push(board.done());
+  }
+  return mergeLoaded(boards);
+}
+
+/**
+ * Vectara's leaderboard, a table in its README: how often a model's
+ * summary of a document says what the document does not. The score is the
+ * share of summaries that kept to it. Small models lead this one.
+ */
+export function parseVectara(markdown: string): Loaded {
+  const out = collector("vectara:hallucination");
+  for (const line of markdown.split("\n")) {
+    const cells = line.split("|").map((c) => c.trim());
+    const rate = /^([\d.]+)\s*%$/.exec(cells[2] ?? "");
+    if (cells.length < 4 || !cells[1] || !rate) continue;
+    out.add(cells[1], 1 - Number(rate[1]) / 100, {
+      lab: cells[1].includes("/") ? cells[1].split("/")[0] : undefined,
+    });
+  }
+  return out.done();
+}
+
+/** Lech Mazur's writing benchmark: a rating from stories judged in pairs. */
+export function parseMazur(csv: string): Loaded {
+  const out = collector("mazur:writing");
+  for (const r of parseCsv(csv)) {
+    const rating = number(r["thurstone_rating"]);
+    if (r["llm"] && rating !== null) out.add(r["llm"], rating, { raw: true });
+  }
+  return out.done();
+}
+
+/** SimpleBench's leaderboard script: trick questions of common sense, as a percentage. */
+export function parseSimplebench(script: string): Loaded {
+  const out = collector("simplebench:simplebench");
+  for (const match of script.matchAll(/\{[^{}]*\}/g)) {
+    const field = (name: string): string | undefined =>
+      new RegExp(`${name}:\\s*"([^"]*)"`).exec(match[0])?.[1];
+    const score = /^([\d.]+)%$/.exec(field("score") ?? "");
+    const model = field("model");
+    // The first row is the human score, with no rank.
+    if (!model || !score || !/\d/.test(field("rank") ?? "")) continue;
+    out.add(model, Number(score[1]) / 100, { lab: field("organization") });
+  }
+  return out.done();
+}
+
 /** Vals pages that restate other pages (its indexes) or rate something other than a model. */
 const VALS_SKIP = /(_index$|^inference_provider$|^web_search$)/;
 
@@ -501,7 +884,9 @@ const VALS_SKIP = /(_index$|^inference_provider$|^web_search$)/;
  */
 export function loadSources(cache: string): Loaded & { files: Record<string, number> } {
   const all: Loaded = { observations: [], released: new Map(), names: new Map(), labs: new Map() };
-  const files: Record<string, number> = { epoch: 0, vals: 0, benchlm: 0, tbench: 0, livebench: 0 };
+  const files: Record<string, number> = Object.fromEntries(
+    Object.keys(SOURCES).map((name) => [name, 0]),
+  );
   const merge = (part: Loaded, source: string): void => {
     if (!part.observations.length) return;
     files[source] = (files[source] ?? 0) + 1;
@@ -533,6 +918,30 @@ export function loadSources(cache: string): Loaded & { files: Record<string, num
       ),
       "livebench",
     );
+  const text = (...parts: string[]): string | null => {
+    const file = path.join(cache, ...parts);
+    return existsSync(file) ? readFileSync(file, "utf8") : null;
+  };
+  const one = (source: string, file: string, parse: (text: string) => Loaded): void => {
+    const body = text(source, file);
+    if (body !== null) merge(parse(body), source);
+  };
+  one("rebench", "index.html", parseRebench);
+  one("tau", "manifest.json", (manifest) => {
+    const { submissions } = JSON.parse(manifest) as { submissions?: string[] };
+    return mergeLoaded(
+      (submissions ?? []).flatMap((id) => {
+        const body = text("tau", `${id}.json`);
+        return body === null ? [] : [parseTau(body)];
+      }),
+    );
+  });
+  one("simplebench", "leaderboard-data.js", parseSimplebench);
+  one("openrouter", "leaderboard.json", parseOpenrouter);
+  one("mazur", "leaderboard.csv", parseMazur);
+  one("vectara", "README.md", parseVectara);
+  for (const [config, category] of ARENA)
+    one("arena", `${config}-${category}.json`, (body) => parseArena(config, category, body));
   const benchlm = path.join(cache, "benchlm");
   if (existsSync(path.join(benchlm, "models.json")))
     merge(

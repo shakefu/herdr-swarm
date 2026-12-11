@@ -26,8 +26,10 @@
   yet. `fit.ts`: the arithmetic, pure (`modelKey`, `labKey`, `fitFactor`,
   `seeded`, `normal`). `families.ts`: `familyOf`, which benchmarks are
   one benchmark. `sources.ts`: the fetch into `.cache/tiers` and the
-  parsers (`parseEpoch`, `parseVals`, `parseBenchlm`, `parseTbench`,
-  `parseLivebench`, `parseCsv`).
+  parsers, one per source (`parseEpoch`, `parseVals`, `parseBenchlm`,
+  `parseTbench`, `parseLivebench`, `parseArena`, `parseRebench`,
+  `parseOpenrouter`, `parseTau`, `parseVectara`, `parseMazur`,
+  `parseSimplebench`), with `parseCsv` and `nameEffort`.
   `build.ts`: what `script/tiers` runs to write `data/tiers.json`:
   `buildEntries` (results merged by family, ability, bootstrap error,
   cost and cost per passed task), `floorAbility`, `similarity` and the file's shape
