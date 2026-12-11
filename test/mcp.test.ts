@@ -69,8 +69,9 @@ beforeAll(async () => {
     lab: `${model}-lab`,
     effort,
     ability,
-    // Sure enough of each that a draw never moves one across a bar: the picks below are exact.
-    error: 0.05,
+    // `large` is surest at `high`; `small` sure enough that no draw takes it under the floor,
+    // so the picks below are exact.
+    error: effort === "high" || model === "small" ? 0.05 : 0.15,
     cost,
     successCost: null,
     latency: null,
