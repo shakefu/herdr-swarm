@@ -42,6 +42,11 @@ describe("limits", () => {
     expect(limitIn("Insufficient credits", now)).toEqual({ minutes: 60 });
     expect(limitIn("Error: rate limited by upstream", now)).toEqual({ minutes: 5 });
     expect(limitIn("quota exceeded; try again in 90 days", now)).toEqual({ minutes: 7 * 24 * 60 });
+    // Codex, as it arrives: an ACP "Internal error" with the notice in its data.
+    const codex =
+      'Internal error {"message":"You’ve hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), visit https://chatgpt.com/settings/usage to purchase more credits or try again at Dec 13th, 2026 12:49 AM.","codexErrorInfo":"usageLimitExceeded"}';
+    expect(limitIn(codex, now)).toEqual({ minutes: 35 * 60 + 49 });
+    expect(limitIn('{"codexErrorInfo":"usageLimitExceeded"}', now)).toEqual({ minutes: 60 });
     expect(limitIn("connection reset by peer", now)).toBeNull();
     expect(limitIn("fake-agent refuses boom", now)).toBeNull();
   });

@@ -2143,8 +2143,12 @@ at the pick.
   provider path of the model that was running, so OpenCode out on one
   plan still runs its others; an agent whose models have no path is out
   whole. `localOffers` leaves marked offers out, which is all a pick
-  needs. A turn that ends well removes the mark. The patterns are a
-  guess until they have met each agent's real message: a mark set
+  needs. A turn that ends well removes the mark. Codex's is the one met so far
+  (2026-12-11): the prompt fails with "Internal error" and data
+  `{"message": "You've hit your usage limit … try again at Dec 13th, 2026
+  12:49 AM.", "codexErrorInfo": "usageLimitExceeded"}`, and that date is
+  read. For the other agents the patterns are a guess until they have
+  met the real message: a mark set
   wrongly costs an hour of picks and never the agent's use by name.
 - A spawn by level returns before the first turn, so it cannot itself
   retry elsewhere: the child ends in an error that names the mark, and

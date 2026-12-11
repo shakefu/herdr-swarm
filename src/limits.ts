@@ -42,13 +42,25 @@ const RATE_MINUTES = 5;
 const MAX_MINUTES = 7 * 24 * 60;
 
 const SPENT =
-  /usage limit|quota (?:exceeded|exhausted|reached)|exceeded your (?:current )?quota|out of (?:credits|tokens|usage)|insufficient (?:credits?|balance|quota)|credit balance is too low|limit (?:reached|exceeded)|hit your (?:\w+ )?limit|resource[_ ]exhausted/i;
+  /usage[ _]?limit|quota (?:exceeded|exhausted|reached)|exceeded your (?:current )?quota|out of (?:credits|tokens|usage)|insufficient (?:credits?|balance|quota)|credit balance is too low|limit (?:reached|exceeded)|hit your (?:\w+ )?limit|resource[_ ]exhausted/i;
 const RATE = /rate[- ]limit|too many requests|\b429\b|overloaded/i;
 
 const UNITS: Record<string, number> = { s: 1 / 60, m: 1, h: 60, d: 24 * 60 };
 
-/** The minutes until a reset the text states ("in 2 hours", "resets at 3pm"), or null. */
+/**
+ * The minutes until a reset the text states, or null: "in 2 hours",
+ * "resets at 3pm", or a date as Codex gives it ("try again at Dec 13th,
+ * 2026 12:49 AM", read as local time).
+ */
 function statedMinutes(text: string, now: Date): number | null {
+  const dated =
+    /\b(?:again|resets?|until)(?:\s+(?:at|on))?\s+([A-Z][a-z]{2,8})\.?\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(\d{4}),?\s+(?:at\s+)?(\d{1,2}:\d\d(?:\s*[AP]M)?)/i.exec(
+      text,
+    );
+  if (dated) {
+    const at = Date.parse(`${dated[1]} ${dated[2]}, ${dated[3]} ${dated[4]}`);
+    if (Number.isFinite(at) && at > now.getTime()) return (at - now.getTime()) / MINUTE;
+  }
   const span = /\b(?:in|after)\s+(\d+(?:\.\d+)?)\s*(s|m|h|d)[a-z]*/i.exec(text);
   if (span) return Number(span[1]) * (UNITS[(span[2] ?? "m").toLowerCase()] ?? 1);
   const clock = /\bresets?(?:\s+at)?\s+(\d{1,2})(?::(\d\d))?\s*(am|pm)\b/i.exec(text);
