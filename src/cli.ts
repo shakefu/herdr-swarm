@@ -246,6 +246,8 @@ async function main(argv: string[]): Promise<number> {
         ...(values.agent ? { agent: values.agent } : {}),
       });
       const { runs, level, ...flags } = picked;
+      const out = formatLimits(localLimits());
+      if (out && !values.json) process.stderr.write(`out of tokens, left out: ${out}\n`);
       process.stdout.write(
         values.json
           ? `${JSON.stringify({ level, picks: runs, ...flags }, null, 2)}\n`

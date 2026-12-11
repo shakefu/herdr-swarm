@@ -1171,7 +1171,9 @@ export function loadSources(cache: string): Loaded & { files: Record<string, num
       if (r["source_file"] && r["score_column"]) headline.set(r["source_file"], r["score_column"]);
   // And which model each version is, when it came out, and whether anyone outside can run it.
   const groups = new Map<string, string>();
-  const closed = new Set<string>();
+  // A model is closed when every version Epoch lists of it is: a pre-release build that was
+  // never shipped sits in the group of the model that was, and must not take that one out.
+  const access = new Map<string, boolean[]>();
   const dated = new Map<string, string>();
   const metadata = path.join(epoch, "model_metadata.csv");
   if (existsSync(metadata))
@@ -1179,9 +1181,15 @@ export function loadSources(cache: string): Loaded & { files: Record<string, num
       const version = r["model_version"] ?? "";
       if (r["model_group"]) groups.set(version, r["model_group"]);
       const model = epochModel(splitEffort(version).name, r["model_group"]);
-      if (/^(unreleased|limited access)$/i.test(r["accessibility"] ?? "")) closed.add(model);
+      access.set(model, [
+        ...(access.get(model) ?? []),
+        /^(unreleased|limited access)$/i.test(r["accessibility"] ?? ""),
+      ]);
       if (r["date"] && !dated.has(model)) dated.set(model, r["date"]);
     }
+  const closed = new Set(
+    [...access].filter(([, each]) => each.every(Boolean)).map(([model]) => model),
+  );
   for (const file of existsSync(epoch) ? readdirSync(epoch).sort() : []) {
     if (!file.endsWith(".csv")) continue;
     const bench = file.slice(0, -4).replace(/_external$/, "");

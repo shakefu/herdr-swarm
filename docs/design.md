@@ -1961,7 +1961,9 @@ picks from it.
   (`gpt-5.5-pre-release` is GPT-5.5, `…-20251101-16k` a thinking budget of
   Claude Opus 4.5), not where it is spelt another way than the id.
 - Models nobody here can run are not in the table (`unrunnable`): what
-  Epoch marks "Unreleased" or "Limited access", Claude Mythos, the GPT
+  Epoch marks "Unreleased" or "Limited access" in every version it lists
+  of the model (a pre-release build sits in the group of the model that
+  shipped, and must not take that one out), Claude Mythos, the GPT
   Cyber models, a pre-release build. Left in, one took a share of
   `frontier` in the table's own standings on four results, and could set
   the bar the levels count down from. The same key is
@@ -2055,7 +2057,18 @@ at the pick.
   interface guessed at the bottom when the count was open. Without a
   floor in the table the bars are one `method.step` apart (twice the
   median error).
-- `weak` (4) is the other side of the floor: models under it, and only
+- The leader the bars count down from is the model that can be held to
+  the most (ability less two errors), not the one that measured highest:
+  a model on four results with a wide error does not set the bars for
+  the rest. `frontier`'s bar is a step under the leader and never under
+  `strong`'s (where the best model here is within three steps of the
+  floor, a third of the way is less than a step), and no bar is under
+  the floor: with one lab's plan installed, or only models under the
+  floor, the first cut of this had `frontier` a lower bar than `strong`
+  and picked models under the floor at every level.
+- `weak` (4) is the other side of the floor, entry by entry as the other
+  levels are: a model at `low` may be under it while it is over it at
+  `max`, and it is the entry under it that is picked. Models under it, and only
   when asked for. A model too weak for the work is sometimes the tool:
   a spec handed to one shows what the spec fails to carry. A model named
   outright is never subject to the floor.
@@ -2073,6 +2086,14 @@ at the pick.
   results) and the highest draw wins. On 2026-12-08 that picked
   `gpt-6-2-astra` 40% of the time, `claude-fable-5-2` 32%,
   `gemini-4-neon` 17%, and `gpt-6-2-sol` and `gemini-4-carbon` 4% each.
+- Between the efforts of one model the cheapest is by one kind of price:
+  per passed task where every one of them has that, else per task, an
+  unpriced effort taken for the model's dearest. One of each kind does
+  not compare, and `max` priced per passed task passed for cheaper than
+  `low` priced per task. In the table `successCost` is set on the scale
+  of `cost` (over the units that have both, their medians agree), and
+  both are kept to three figures, not three places: a model at a
+  thousandth of the median rounded to free, and a weight divided by it.
 - At the levels under it each model stands with its cheapest entry that
   cleared the bar, and the pick among models is weighted by `cost **
   -costPull` (1 by default; 0 picks evenly). The cost is `successCost`

@@ -508,6 +508,93 @@ describe("select", () => {
     expect(select(table, request).picks.map((e) => e.model)).toEqual(["alpha-next"]);
   });
 
+  it("keeps the bars in order where the best model here is near the floor, or under it", () => {
+    // One lab's models, the best 0.25 over the floor: a third of that is less than a step.
+    const near: TiersFile = {
+      ...file,
+      entries: [entry("a-2", "a", 1.25, 1), entry("a-1", "a", 1.1, 1), entry("a-0", "a", 0.7, 1)],
+    };
+    const at = Object.fromEntries(levelsOf(near).map((l) => [l.entry.model, l.level]));
+    // Frontier is not a lower bar than strong: a-1 is neither, and is not called frontier.
+    expect(at).toEqual({ "a-2": "frontier", "a-1": "standard", "a-0": "weak" });
+    const random = seeded(3);
+    for (let i = 0; i < 40; i++)
+      expect(select(near, { level: 0, random }).picks[0]?.model).toBe("a-2");
+    // Every model under the floor: the levels over it hold nothing, and weak holds them.
+    const under: TiersFile = { ...file, entries: [entry("u-1", "u", 0.5, 1)] };
+    for (const level of [0, 1, 2]) expect(select(under, { level, random }).picks).toEqual([]);
+    expect(select(under, { level: "weak", random }).picks.map((e) => e.model)).toEqual(["u-1"]);
+  });
+
+  it("does not let a model on a few results lead, or set the bars for the rest", () => {
+    // Measured far over everything on four results, and held to less than alpha-2 is (1.34
+    // against 1.4): alpha-2 still leads, and the bar still counts down from it.
+    const thin = entry("newbie", "new", 2.3, 1, { error: 0.48, benchmarks: 4 });
+    const table: TiersFile = {
+      ...file,
+      method: { ...file.method, maxError: 0.5 },
+      entries: [...file.entries.filter((e) => e.model !== "lucky"), thin],
+    };
+    // With the bar a step under newbie's 2.3 nothing else would stand at the frontier.
+    const three = select(table, { level: 0, count: 3, random: seeded(5) }).picks;
+    expect(three.map((e) => e.model).sort()).toEqual(["alpha-2", "beta-2", "newbie"]);
+    expect(levelsOf(table).find((l) => l.entry.model === "gamma-2")?.level).toBe("frontier");
+  });
+
+  it("at weak, takes the entry that is under the floor, model by model's effort", () => {
+    // beta-2 at low is under the floor here; as measured it is far over it.
+    const table: TiersFile = {
+      ...file,
+      entries: [
+        entry("beta-2", "beta", 1.58, 2),
+        entry("beta-2", "beta", 0.6, 0.5, { effort: "low" }),
+      ],
+    };
+    const picked = select(table, { level: "weak", random: seeded(1) }).picks;
+    expect(picked.map((e) => `${e.model}@${e.effort}`)).toEqual(["beta-2@low"]);
+  });
+
+  it("says a pick is like one to avoid only when the pick made is", () => {
+    const table: TiersFile = {
+      ...file,
+      entries: [
+        entry("alpha-2", "alpha", 1.6, 1),
+        entry("alpha-mini", "alpha", 1.5, 1),
+        entry("beta-1", "beta", 1.5, 1),
+        entry("beta-2", "beta", 1.5, 1),
+      ],
+    };
+    const random = seeded(1);
+    for (let i = 0; i < 30; i++) {
+      const picked = select(table, { level: 2, count: 2, avoid: ["alpha-2"], random });
+      const kin = picked.picks.some((e) => e.lab === "alpha");
+      expect(picked.avoidIgnored).toBe(kin);
+    }
+  });
+
+  it("weighs a model that costs next to nothing without dividing by nothing", () => {
+    const table: TiersFile = {
+      ...file,
+      entries: [entry("free", "f", 1.5, 0), entry("dear", "d", 1.5, 5), entry("mid", "m", 1.5, 1)],
+    };
+    const share = perModel(standings(table, { level: 3, random: seeded(2) }, 300));
+    expect(share["free"]).toBeGreaterThan(0.95);
+  });
+
+  it("between a model's efforts, compares one kind of price", () => {
+    // `max` is priced per passed task (less than its price per task), `low` only per task.
+    const table: TiersFile = {
+      ...file,
+      entries: [
+        entry("alpha-2", "alpha", 1.6, 4, { effort: "max", successCost: 1 }),
+        entry("alpha-2", "alpha", 1.5, 1.3, { effort: "low" }),
+        entry("alpha-2", "alpha", 1.5, null, { effort: "unknown" }),
+      ],
+    };
+    const rows = standings(table, { level: 3, random: seeded(2) }, 200);
+    expect(rows.map((r) => r.effort)).toEqual(["low"]);
+  });
+
   it("runs a model's cheaper effort when cost is left out of the weighing", () => {
     // beta-2 as measured (2x) is listed before beta-2 at low (0.5x): where both clear, low runs.
     const rows = standings(file, { level: 3, costPull: 0, random: seeded(4) }, 600);
@@ -902,6 +989,22 @@ describe("sources", () => {
       },
       { model: "m", effort: "low", bench: "vals:tb4", score: 0.9 },
     ]);
+  });
+
+  it("drops what falls short until nothing more does", () => {
+    const table: Table = new Map();
+    // Three models on a, b, c. `side` is taken by them and by three models with nothing else:
+    // those go for too few benchmarks, and `side` is then no thinner than the rest.
+    for (const m of ["m0", "m1", "m2"])
+      table.set(`${m}|unknown`, new Map(["a", "b", "c", "side"].map((b) => [b, Number(m[1])])));
+    for (const m of ["x0", "x1", "x2"]) table.set(`${m}|unknown`, new Map([["side", 1]]));
+    // `lone` is taken by m0 and two models with nothing else: once they go, one model is left.
+    table.get("m0|unknown")?.set("lone", 3);
+    for (const m of ["y0", "y1"]) table.set(`${m}|unknown`, new Map([["lone", 1]]));
+    const fit = fitFactor(table, { minUnits: 3, minBenches: 3, scaled: true });
+    expect([...fit.score.keys()].sort()).toEqual(["m0|unknown", "m1|unknown", "m2|unknown"]);
+    expect(fit.loading.has("side")).toBe(true);
+    expect(fit.loading.has("lone")).toBe(false);
   });
 
   it("does not let a benchmark few models took at many efforts into the fit", () => {
@@ -1357,7 +1460,7 @@ describe("loadSources", () => {
       // Epoch marks who can run a model: one it calls unreleased is in no source's results.
       put(
         "epoch/model_metadata.csv",
-        "model_version,model_group,date,accessibility\nbeta,Beta,2026-01-01,Unreleased\nalpha,Alpha,2026-02-02,API access\n",
+        "model_version,model_group,date,accessibility\nbeta,Beta,2026-01-01,Unreleased\nalpha,Alpha,2026-02-02,API access\nalpha-pre-release,Alpha,2026-01-15,Unreleased\n",
       );
       const loaded = loadSources(cache);
       expect(loaded.released.get("alpha")).toBe("2026-02-02");

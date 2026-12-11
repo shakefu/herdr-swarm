@@ -82,6 +82,7 @@ export function modelKey(name: string): string {
       // One model under two orders or spellings: `claude-4-1-opus`, `kimi-3-1-pro`, `deepseek-v3p2`.
       .replace(/^claude-(\d+(?:-\d+)?)-(opus|sonnet|haiku)\b/, "claude-$2-$1")
       .replace(/^kimi-(?=\d)/, "kimi-k")
+      .replace(/^doubao-(?=seed-)/, "")
       .replace(/(\d)p(\d)/g, "$1-$2")
   );
 }
@@ -162,11 +163,20 @@ export function modelsPer(table: Table): Map<string, number> {
  * models that took both.
  */
 export function fitFactor(table: Table, opts: FitOptions): Fit {
-  const count = modelsPer(table);
-  const cells: Table = new Map();
-  for (const [unit, row] of table) {
-    const kept = new Map([...row].filter(([bench]) => (count.get(bench) ?? 0) >= opts.minUnits));
-    if (kept.size >= opts.minBenches) cells.set(unit, kept);
+  // Until nothing more falls out: a unit dropped for too few benchmarks can leave a benchmark
+  // with too few models, and that one gone can leave another unit with too few benchmarks.
+  let cells: Table = table;
+  for (;;) {
+    const count = modelsPer(cells);
+    const next: Table = new Map();
+    for (const [unit, row] of cells) {
+      const kept = new Map([...row].filter(([bench]) => (count.get(bench) ?? 0) >= opts.minUnits));
+      if (kept.size >= opts.minBenches) next.set(unit, kept);
+    }
+    const cellsOf = (t: Table): number => [...t.values()].reduce((a, row) => a + row.size, 0);
+    const same = next.size === cells.size && cellsOf(next) === cellsOf(cells);
+    cells = next;
+    if (same) break;
   }
   const benches = new Map<string, Array<[string, number]>>();
   for (const [unit, row] of cells)
@@ -193,7 +203,9 @@ export function fitFactor(table: Table, opts: FitOptions): Fit {
     loading.set(bench, 1);
     offset.set(bench, 0);
   }
-  for (let round = 0; round < 200; round++) {
+  // Until the scores stop moving: a fixed two hundred rounds stopped some tables part-way.
+  for (let round = 0, moved = Infinity; round < 5000 && moved > 1e-7; round++) {
+    const before = new Map(score);
     for (const [bench, list] of benches) {
       const xs = list.map(([unit]) => score.get(unit) ?? 0);
       const ys = list.map(([, v]) => v);
@@ -223,6 +235,9 @@ export function fitFactor(table: Table, opts: FitOptions): Fit {
     const m = mean(all);
     const d = opts.scaled ? deviation(all) || 1 : 1;
     for (const [unit, value] of score) score.set(unit, (value - m) / d);
+    moved = 0;
+    for (const [unit, value] of score)
+      moved = Math.max(moved, Math.abs(value - (before.get(unit) ?? 0)));
   }
   const residual: Table = new Map();
   for (const [unit, row] of cells) {

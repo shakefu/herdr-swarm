@@ -279,7 +279,8 @@ function errors(families: Table, opts: BuildOptions): Map<string, number> {
  */
 export function similarity(residual: Table): TiersFile["similarity"] {
   const widest = new Map<string, string>();
-  for (const [unit, row] of residual) {
+  // In the order of their names, so a tie between two efforts does not go by the input's order.
+  for (const [unit, row] of [...residual].sort(([a], [b]) => a.localeCompare(b))) {
     const model = unit.slice(0, unit.indexOf("|"));
     if (row.size >= 15 && row.size > (residual.get(widest.get(model) ?? "")?.size ?? 0))
       widest.set(model, unit);
@@ -346,7 +347,9 @@ export function buildEntries(
     priced((o) => (o.latency ? Math.log10(o.latency) : undefined)),
     { ...offsets, minBenches: 3 },
   );
-  const spread = errors(scores, opts);
+  // Of the units the fit placed, and no others: one it left out for too few families would
+  // still enter a resampled fit, and move every other unit's place in it.
+  const spread = errors(new Map([...scores].filter(([unit]) => ability.score.has(unit))), opts);
   const units = [...ability.score.keys()];
   // What one result scatters around its unit's ability, over every result there is.
   const misses = [...ability.residual.values()].flatMap((row) => [...row.values()]);
@@ -369,7 +372,13 @@ export function buildEntries(
   const against = (fit: typeof cost): number =>
     median(units.flatMap((u) => (fit.score.has(u) ? [fit.score.get(u) ?? 0] : [])));
   const costMedian = against(cost);
-  const successMedian = against(successCost);
+  // A passed task costs more than a task, by more for weak models: against its own median it
+  // would not compare with `cost`, and a pick weighs whichever an entry has. So it is set on
+  // the cost scale: over the units that have both, the median of the two is the same.
+  const both = units.filter((u) => cost.score.has(u) && successCost.score.has(u));
+  const successMedian =
+    costMedian +
+    median(both.map((u) => (successCost.score.get(u) ?? 0) - (cost.score.get(u) ?? 0)));
   const latencyMedian = against(latency);
   const entries = units.map((unit): TierEntry => {
     const [model = "", effort = "unknown"] = unit.split("|");
@@ -391,16 +400,20 @@ export function buildEntries(
       effort,
       ability: round(ability.score.get(unit) ?? 0),
       error: ((e) => (e === null ? null : round(e)))(errorOf(unit)),
-      cost: logCost === null ? null : round(10 ** logCost),
-      successCost: logSuccess === null ? null : round(10 ** logSuccess),
-      latency: logLatency === null ? null : round(10 ** logLatency),
+      // To three figures, not three places: a model at a thousandth of the median is not free.
+      cost: logCost === null ? null : Number((10 ** logCost).toPrecision(3)),
+      successCost: logSuccess === null ? null : Number((10 ** logSuccess).toPrecision(3)),
+      latency: logLatency === null ? null : Number((10 ** logLatency).toPrecision(3)),
       coding:
         coding.length >= 2 ? round(coding.reduce((a, b) => a + b, 0) / coding.length, 2) : null,
       benchmarks: residual.size,
       released: released.get(model) ?? null,
     };
   });
-  entries.sort((a, b) => b.ability - a.ability || a.model.localeCompare(b.model));
+  entries.sort(
+    (a, b) =>
+      b.ability - a.ability || a.model.localeCompare(b.model) || a.effort.localeCompare(b.effort),
+  );
   const typical = median(entries.flatMap((e) => (e.error === null ? [] : [e.error])));
   const maxError = round(2 * typical);
   // The best ability a model can be held to: the same reading `select` takes.

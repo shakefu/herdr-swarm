@@ -88,6 +88,9 @@ export const DEFAULTS: Record<string, Levels> = {
   "mistral-large-4": of("high", "high"),
   "mistral-large-4-0": of("high", "high"),
   "mistral-medium-3-5": of("none", "high"),
+  // The same model as the sources key it: Epoch by its dated id, BenchLM by its size.
+  "mistral-medium-2604": of("none", "high"),
+  "mistral-medium-3-5-128b": of("none", "high"),
   // DeepSeek: "Thinking mode is enabled by default, with the default effort being high".
   "deepseek-v4-1-flash": of("high", "max"),
   "deepseek-v4-pro": of("high", "max"),
