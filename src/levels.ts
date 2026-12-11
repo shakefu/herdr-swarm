@@ -14,7 +14,7 @@ import { readFileSync } from "node:fs";
 
 import bundled from "../data/tiers.json" with { type: "json" };
 
-import { cachedValues, listAgents, readAgentCache, type AgentCache } from "./agents.ts";
+import { listAgents, modelEfforts, readAgentCache, type AgentCache } from "./agents.ts";
 import { limitOn, limitsOf, type Limit } from "./limits.ts";
 import { findConfigOption } from "./state.ts";
 import { formatTable } from "./util.ts";
@@ -43,7 +43,7 @@ export interface Offer {
   value: string;
   /** The table's key for it. */
   model: string;
-  /** The efforts the agent offers; empty when it has no such option. */
+  /** The efforts the agent offers on this model (on its default model, until it has run this one); empty when it has none. */
   efforts: string[];
   /** false: the agent reaches the model through a reseller (`openrouter/…`), paid by the token. */
   direct: boolean;
@@ -82,7 +82,6 @@ export function offersOf(file: TiersFile, caches: AgentCache[]): Offer[] {
   const known = new Set(file.entries.map((entry) => entry.model));
   const offers: Offer[] = [];
   for (const cache of caches) {
-    const efforts = cachedValues(cache, "effort");
     const seen = new Set<string>();
     for (const option of findConfigOption(cache.config, "model")?.options ?? []) {
       const model = tableModel(option, known);
@@ -93,7 +92,7 @@ export function offersOf(file: TiersFile, caches: AgentCache[]): Offer[] {
         agent: cache.agent,
         value: option.value,
         model,
-        efforts,
+        efforts: modelEfforts(cache, option.value),
         direct: !/(^|\/)openrouter\//.test(option.value),
       });
     }

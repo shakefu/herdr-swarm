@@ -18,6 +18,13 @@ export interface AgentCache {
   at: number;
   /** The options as `session/new` listed them: `current` is the agent's default. */
   config: ConfigOption[];
+  /**
+   * The efforts the agent offered once it was on a model, by the model's
+   * value; empty where it offered none. `config` holds the efforts of the
+   * default model only, and they differ: one model has no effort to set,
+   * another a shorter list. Filled as bridges run on each model.
+   */
+  efforts?: Record<string, string[]>;
 }
 
 /** Record what `agent` offers. Mode 0600, written whole and renamed into place. */
@@ -26,8 +33,36 @@ export function writeAgentCache(
   version: string | null,
   config: ConfigOption[],
 ): void {
-  const cache: AgentCache = { agent, version, at: Date.now(), config };
+  // What earlier sessions learnt of each model's efforts outlives this one's start.
+  const efforts = readAgentCache(agent)?.efforts;
+  const cache: AgentCache = {
+    agent,
+    version,
+    at: Date.now(),
+    config,
+    ...(efforts ? { efforts } : {}),
+  };
   writePrivateFile(agentCacheFile(agent), `${JSON.stringify(cache, null, 2)}\n`);
+}
+
+/**
+ * Record the efforts `config` offers for the model it is on, in `agent`'s
+ * record. Nothing is written when there is no record, no model, or nothing
+ * new.
+ */
+export function recordModelEfforts(agent: string, config: ConfigOption[]): void {
+  const model = findConfigOption(config, "model")?.current;
+  const cache = readAgentCache(agent);
+  if (typeof model !== "string" || !model || !cache) return;
+  const offered = (findConfigOption(config, "effort")?.options ?? []).map((v) => v.value);
+  if (JSON.stringify(cache.efforts?.[model]) === JSON.stringify(offered)) return;
+  const next: AgentCache = { ...cache, efforts: { ...cache.efforts, [model]: offered } };
+  writePrivateFile(agentCacheFile(agent), `${JSON.stringify(next, null, 2)}\n`);
+}
+
+/** The efforts `cache`'s agent offers on `model`: what a session on it listed, else the default model's. */
+export function modelEfforts(cache: AgentCache, model: string): string[] {
+  return cache.efforts?.[model] ?? cachedValues(cache, "effort");
 }
 
 /** The record of `agent`, or null when it never ran here or the file cannot be read. */

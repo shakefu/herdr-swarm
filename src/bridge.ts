@@ -18,7 +18,7 @@ import {
   type SessionUpdate,
 } from "@agentclientprotocol/sdk";
 
-import { writeAgentCache } from "./agents.ts";
+import { recordModelEfforts, writeAgentCache } from "./agents.ts";
 import { clearLimited, markLimited, turnLimit } from "./limits.ts";
 import { Golden, liveGoldenActs } from "./gsd/golden.ts";
 import { nodeRunner } from "./gsd/io.ts";
@@ -197,6 +197,8 @@ export class Bridge {
   private queue: QueuedTurn[] = [];
   private nextTurn = 1;
   private running: QueuedTurn | null = null;
+  /** true once a turn has produced anything: only a session's first output-less turn is an error. */
+  private answered = false;
   /** A shepherd's rules went out with its first prompt. */
   private rulesSent = false;
   private pending = new Map<string, PendingPermission>();
@@ -414,6 +416,7 @@ export class Bridge {
 
     // The model first: the efforts an agent offers can depend on it.
     await this.startOption(session.sessionId, "model", this.opts.model);
+    this.noteEfforts();
     await this.startOption(session.sessionId, "effort", this.opts.effort);
 
     const wanted =
@@ -502,7 +505,17 @@ export class Bridge {
     );
     this.store.setConfig(res.configOptions);
     this.server.broadcast("config", { config: this.store.state.config });
+    this.noteEfforts();
     return this.store.state.config;
+  }
+
+  /** Record the efforts the agent offers on the model it is now on, for picks made before a session. */
+  private noteEfforts(): void {
+    try {
+      recordModelEfforts(this.app, this.store.state.config);
+    } catch {
+      /* the record is a convenience: the session does not depend on it */
+    }
   }
 
   private onUpdate(update: SessionUpdate, sessionId: string): void {
@@ -516,6 +529,7 @@ export class Bridge {
     this.server.broadcast("update", { sessionId, update });
     if (tracked && JSON.stringify(this.store.state.config) !== before) {
       this.server.broadcast("config", { config: this.store.state.config });
+      this.noteEfforts();
     }
     if (printed === null) return;
     if (update.sessionUpdate === "agent_message_chunk") this.say(printed);
@@ -677,6 +691,17 @@ export class Bridge {
       // An ACP error is often "Internal error" with what the agent said in its data.
       const data = (err as { data?: unknown } | null)?.data;
       failure = `${errorMessage(err)}${data === undefined ? "" : ` ${typeof data === "string" ? data : JSON.stringify(data)}`}`;
+    }
+    // A first turn that ends well with nothing in it is an agent that could not work (a dead
+    // key ends a turn this way), and "done" would hide it from whoever waits on this terminal.
+    const produced = this.store.state.transcript.some(
+      (entry) => entry.turn === turn.turn && entry.role !== "user",
+    );
+    if (produced) this.answered = true;
+    else if (stopReason === "end_turn" && !this.answered) {
+      stopReason = "error";
+      this.store.state.error =
+        "the agent ended its first turn with no reply and no tool call: check that it is signed in and its key is valid";
     }
     this.noteLimit(turn.turn, stopReason, failure);
 

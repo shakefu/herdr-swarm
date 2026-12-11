@@ -373,6 +373,49 @@ describe("bridge config options", () => {
     c.end();
   });
 
+  it("records the efforts of each model it runs on, which outlive the next session's start", async () => {
+    const file = path.join(sb.home, ".herdr", "swarm", "agents", "fake.json");
+    const efforts = (): Record<string, string[]> | undefined =>
+      (JSON.parse(readFileSync(file, "utf8")) as AgentCache).efforts;
+    bridge = await startBridge(sb, ["--model", "small"]);
+    const first = await connectBridge(bridge);
+    // `small` has a shorter list than the default model the record's config shows.
+    expect(efforts()).toEqual({ small: ["low", "medium"] });
+    await first.c.call("config.set", { id: "model", value: "large" });
+    expect(efforts()).toEqual({ small: ["low", "medium"], large: ["low", "medium", "high"] });
+    first.c.end();
+    bridge.child.kill("SIGTERM");
+    await bridge.exited;
+
+    bridge = await startBridge(sb, []);
+    const second = await connectBridge(bridge);
+    // Kept, with the default model this session is on added.
+    expect(efforts()).toEqual({
+      small: ["low", "medium"],
+      large: ["low", "medium", "high"],
+      medium: ["low", "medium", "high"],
+    });
+    second.c.end();
+  });
+
+  it("reports a first turn that ends with nothing in it as an error, and a later one as done", async () => {
+    bridge = await startBridge(sb, [], { FAKE_SILENT_ON: "quiet" });
+    const { c } = await connectBridge(bridge);
+    const ended = (turn: number) =>
+      c.notification("turn.end", (p: { turn: number }) => p.turn === turn);
+    await c.call("prompt", { text: "quiet please" });
+    expect((await ended(1)).params).toMatchObject({ stopReason: "error" });
+    expect(((await c.call("state")) as State).error).toContain(
+      "ended its first turn with no reply and no tool call",
+    );
+    await c.call("prompt", { text: "ping" });
+    expect((await ended(2)).params).toMatchObject({ stopReason: "end_turn" });
+    // Once it has answered, a turn with nothing to say is the agent's business.
+    await c.call("prompt", { text: "quiet again" });
+    expect((await ended(3)).params).toMatchObject({ stopReason: "end_turn" });
+    c.end();
+  });
+
   it("records what the agent offers in ~/.herdr/swarm/agents/<agent>.json", async () => {
     const started = Date.now();
     bridge = await startBridge(sb, ["--model", "large"]);

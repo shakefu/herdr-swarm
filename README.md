@@ -823,7 +823,9 @@ still asked for, with a note in the terminal: such agents take model ids
 their list doesn't name yet. Every bridge writes what its agent offered at session start
 to `~/.herdr/swarm/agents/<agent>.json` (mode 0600: `agent`, the agent's
 `version`, `at` in ms, and `config`, the options with their defaults).
-That record is where the values come from before a session exists: the
+Efforts depend on the model (one has none to set, another a shorter
+list), so the record also keeps `efforts`, the list each model showed
+once a bridge ran on it. That record is where the values come from before a session exists: the
 MCP server lists them per agent in its `guide`, and the spawn dialog
 fills its selectors from it. An agent that has never run on this machine
 has no record yet.

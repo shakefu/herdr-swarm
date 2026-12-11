@@ -136,6 +136,19 @@ describe("levels", () => {
     ]);
   });
 
+  it("goes by the efforts an agent listed on the model itself, once it has run it", () => {
+    const claude = { ...caches[0]!, efforts: { opus: ["low", "high"], haiku: [] } };
+    const [opus] = offersOf(file, [claude]);
+    expect(opus).toMatchObject({ value: "opus", efforts: ["low", "high"] });
+    const at = (effort: string): TierEntry =>
+      file.entries.find((e) => e.model === "claude-opus-5-5" && e.effort === effort)!;
+    // `max` is on the default model's list and not on this model's: it cannot be run.
+    expect(effortFor(at("max"), opus!)).toBeUndefined();
+    expect(effortFor(at("unknown"), opus!)).toBe("high");
+    // A model the agent offers no effort for runs with none set.
+    expect(effortFor(at("unknown"), { ...opus!, efforts: [] })).toBeNull();
+  });
+
   it("sets the effort an entry was measured at, and the API default for an unstated one", () => {
     const [claude, codex, kimi, glm] = offers;
     const at = (model: string, effort: string): TierEntry =>

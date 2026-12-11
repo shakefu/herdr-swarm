@@ -2112,6 +2112,14 @@ at the pick.
   first; the owner's call, since the highest level costs several times
   more for little. An agent with no effort option runs at its provider's
   default and so can run only the unstated entry.
+- The efforts an agent offers depend on the model, and its record's
+  `config` shows the default model's. On the first live run
+  (2026-12-11) Haiku 4.5 was sent `medium` and has no effort, and
+  OpenCode's `mimo-v2.6-flash` has one the record did not list. So each
+  bridge adds the efforts of the model it is on to the record
+  (`efforts`, by model value, kept across session starts), and a pick
+  goes by those once they are there; until a model has been run here it
+  goes by the default model's list.
 - Of the agents that can run a pick, one at random: with the cost
   weighting under `frontier`, that is what spreads spawns over the plans
   here. Models reached through a reseller (`openrouter/` in the value)
@@ -2150,6 +2158,11 @@ at the pick.
   read. For the other agents the patterns are a guess until they have
   met the real message: a mark set
   wrongly costs an hour of picks and never the agent's use by name.
+- A first turn that ends normally with no reply, no thought and no tool
+  call is reported as an error, not as done: an agent whose key is dead
+  ends its turn that way (MiMo Code, 2026-12-11), and a caller waiting on
+  it would take the silence for a finished task. Only until the session
+  has produced something once: later, an empty turn is the agent's own.
 - A spawn by level returns before the first turn, so it cannot itself
   retry elsewhere: the child ends in an error that names the mark, and
   the caller's next spawn by level lands on another plan.
