@@ -32,7 +32,7 @@
 - `limits.ts`: agents out of tokens: `limitIn` and `turnLimit` (read it
   from an error or a short reply), the marks in
   `~/.herdr/swarm/limits/<agent>.json` (`markLimited`, `clearLimited`,
-  `limitsOf`, `limitOn`) and `scopeOf`, the plan a model is on. Uses
+  `limitsOf`, `limitOn`), `scopeOf`, the plan a model is on, and `resold`, whether that is a reseller. Uses
   `paths.ts` and `util.ts`; `bridge.ts` writes marks at each turn's end
   (`noteLimit`) and `levels.ts` leaves marked offers out.
 - `tiers/`: model selection by level, reached through `levels.ts`. `fit.ts`: the arithmetic, pure (`modelKey`, `labKey`, `fitFactor`, `modelsPer`,
@@ -159,7 +159,7 @@
   and agent-record paths, and `ensureNodeOnPath`, the running node's
   directory on `PATH` (in front of a `node` that cannot start in the agent's folder, for `run`). `version.ts`. `util.ts`: `errorMessage`,
   `toError`, `tokenMatches`, `positiveNumber`, `printJson`, `formatTable`, `tailChars`, `withTimeout`,
-  `writePrivateFile` (every token and record this tool writes), `sleep`.
+  `writePrivateFile` (every token and record this tool writes), `withFileLock` (a read and write of one, with no other bridge's between), `sleep`.
 
 ## Conventions
 

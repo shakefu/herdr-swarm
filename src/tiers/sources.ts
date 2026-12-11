@@ -225,16 +225,36 @@ export async function fetchSources(cache: string): Promise<void> {
       const script = /src="\.?\/?(static\/js\/main\.[^"]+\.js)"/.exec(home)?.[1];
       if (!script) throw new Error("no main script on the home page");
       const bundle = (await download(`${SOURCES.livebench.url}/${script}`)).toString("utf8");
-      const release = [...bundle.matchAll(/\b20\d{6}\b/g)]
-        .map((m) => m[0])
+      // Newest first, and only what reads as a date not after today: the script also holds
+      // model snapshot dates and other numbers of eight digits. A date with no folder is
+      // passed over for the next.
+      const today = new Date().toISOString().slice(0, 10).replaceAll("-", "");
+      const dates = [...new Set([...bundle.matchAll(/\b20\d{6}\b/g)].map((m) => m[0]))]
+        .filter(
+          (d) =>
+            d <= today &&
+            !Number.isNaN(Date.parse(`${d.slice(0, 4)}-${d.slice(4, 6)}-${d.slice(6)}`)),
+        )
         .sort()
-        .at(-1);
+        .reverse();
+      let release: string | undefined;
+      for (const date of dates.slice(0, 6)) {
+        try {
+          await save(
+            path.join(dir("livebench"), "table.csv"),
+            `${SOURCES.livebench.url}/data/${date}/table.csv`,
+          );
+          release = date;
+          break;
+        } catch {
+          // Not a release folder.
+        }
+      }
       if (!release) throw new Error("no release in its script");
-      for (const file of ["table.csv", "llm_time.csv"])
-        await save(
-          path.join(dir("livebench"), file),
-          `${SOURCES.livebench.url}/data/${release}/${file}`,
-        );
+      await save(
+        path.join(dir("livebench"), "llm_time.csv"),
+        `${SOURCES.livebench.url}/data/${release}/llm_time.csv`,
+      );
       // The script names the effort each model was run at; the CSVs do not.
       writeFileSync(path.join(dir("livebench"), "main.js"), bundle);
     },
@@ -461,7 +481,18 @@ function findOverall(node: unknown): Record<string, unknown> | null {
   if (!node || typeof node !== "object" || Array.isArray(node)) return null;
   const record = node as Record<string, unknown>;
   const overall = record["overall"];
-  if (overall && typeof overall === "object" && !Array.isArray(overall))
+  // The table's `overall`, not a summary's of the same name: one whose values are results.
+  if (
+    overall &&
+    typeof overall === "object" &&
+    !Array.isArray(overall) &&
+    Object.values(overall).some(
+      (value) =>
+        value !== null &&
+        typeof value === "object" &&
+        typeof (value as Record<string, unknown>)["accuracy"] === "number",
+    )
+  )
     return overall as Record<string, unknown>;
   for (const value of Object.values(record)) {
     const found = findOverall(value);
@@ -589,7 +620,8 @@ export function parseBenchlm(models: string, benchmarks: string): Loaded {
     const groups = item["benchmarks"];
     if (typeof slug !== "string" || !groups || typeof groups !== "object") continue;
     const model = modelKey(slug);
-    if (typeof item["releaseDate"] === "string") loaded.released.set(model, item["releaseDate"]);
+    if (typeof item["releaseDate"] === "string" && /^\d{4}-\d\d-\d\d/.test(item["releaseDate"]))
+      loaded.released.set(model, item["releaseDate"]);
     loaded.names.set(model, typeof item["model"] === "string" ? item["model"] : slug);
     if (typeof item["creator"] === "string") loaded.labs.set(model, labKey(item["creator"]));
     for (const group of Object.values(groups)) {
@@ -611,7 +643,7 @@ export function parseBenchlm(models: string, benchmarks: string): Loaded {
   loaded.observations = results
     .filter(({ key }) => {
       const [low, high] = range.get(key) ?? [0, 0];
-      return low >= 0 && high <= 100;
+      return low >= 0 && high <= (BENCHLM_TOTALS[key] ?? 100);
     })
     .map(({ key: _key, ...observation }) => observation);
   return loaded;
@@ -651,6 +683,11 @@ export function parseBenchlmEfforts(
     const own = keys.get(link) ?? new Map<string, string>();
     keys.set(link, own.set(plain(String(item["name"] ?? "")), item["benchmarkKey"]));
   }
+  const reversed = new Set(
+    (Array.isArray(listed.items) ? listed.items : [])
+      .filter((b) => b["lowerIsBetter"] === true)
+      .map((b) => String(b["benchmarkKey"])),
+  );
   // Versions of a benchmark share a link (Terminal-Bench 4.0 and 4.1): the heading says which.
   const keyOf = (link: string, title: string): string => {
     const own = keys.get(link);
@@ -668,7 +705,8 @@ export function parseBenchlmEfforts(
       const [, title, link] = /^\[([^\]]*)\]\(\/benchmarks\/([^)/?#]+)\)/.exec(table) ?? [];
       if (!link) continue;
       const key = keyOf(link, title ?? "");
-      if (seen.has(key)) continue;
+      // As for the JSON: nothing where lower is better, that Vals publishes itself, or that counts turns.
+      if (seen.has(key) || reversed.has(key) || /^vals|AvgTurns$/.test(key)) continue;
       seen.add(key);
       for (const line of table.split("\n")) {
         const cells = line.split("|").map((cell) => cell.trim());
@@ -692,7 +730,7 @@ export function parseBenchlmEfforts(
   loaded.observations = results
     .filter(({ key }) => {
       const [low, high] = range.get(key) ?? [0, 0];
-      return low >= 0 && high <= 100;
+      return low >= 0 && high <= (BENCHLM_TOTALS[key] ?? 100);
     })
     .map(({ key: _key, ...observation }) => observation);
   return loaded;
@@ -715,7 +753,8 @@ export function parseTbench(html: string): Loaded {
     labs: new Map(),
   };
   const text = html.replaceAll('\\"', '"').replaceAll("\\\\", "\\");
-  const start = text.indexOf('"rows":[');
+  // The first list of rows that holds any: an empty one before it is another table's.
+  const start = text.indexOf('"rows":[{');
   if (start < 0) return loaded;
   let depth = 0;
   let end = -1;
@@ -795,9 +834,11 @@ export function parseLivebench(table: string, times: string, script = ""): Loade
   };
   const seconds = new Map(parseCsv(times).map((r) => [r["model"] ?? "", r]));
   const ran = new Map<string, string>();
-  for (const [, id, rest] of script.matchAll(
-    /"([^"{}]+)":\{displayName:"[^"]*"((?:[^{}]|\{[^{}]*\})*?)\}/g,
+  // A key is quoted where it must be (`"claude-fable-5.2"`) and bare where it need not (`hy4`).
+  for (const [, quoted, bare, rest] of script.matchAll(
+    /(?:"([^"{}]+)"|([A-Za-z_$][\w$]*)):\{displayName:"[^"]*"((?:[^{}]|\{[^{}]*\})*?)\}/g,
   )) {
+    const id = quoted ?? bare;
     const effort = /\beffort:"([a-z]+)"/.exec(rest ?? "")?.[1];
     if (id && effort && EFFORTS.has(effort) && effort !== "unknown") ran.set(id, effort);
   }
@@ -1016,7 +1057,9 @@ function mergeLoaded(parts: Loaded[]): Loaded {
   const all: Loaded = { observations: [], released: new Map(), names: new Map(), labs: new Map() };
   for (const part of parts) {
     all.observations.push(...part.observations);
-    for (const [k, v] of part.released) all.released.set(k, v);
+    // The earliest date a source gives, and only a date: an empty one must not undo a model's.
+    for (const [k, v] of part.released)
+      if (/^\d{4}-\d\d-\d\d/.test(v) && v < (all.released.get(k) ?? "9")) all.released.set(k, v);
     for (const [k, v] of part.names) if (!all.names.has(k)) all.names.set(k, v);
     for (const [k, v] of part.labs) if (!all.labs.has(k)) all.labs.set(k, v);
   }

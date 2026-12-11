@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -10,9 +10,12 @@ import {
   limitOn,
   limitsOf,
   markLimited,
+  resold,
   scopeOf,
   turnLimit,
 } from "../src/limits.ts";
+
+import { withFileLock } from "../src/util.ts";
 
 describe("limits", () => {
   let home: string;
@@ -56,6 +59,16 @@ describe("limits", () => {
     });
     // Next year's, and no mark outlasts a week.
     expect(limitIn("limit reached, resets Jan 2", now)).toEqual({ minutes: 7 * 24 * 60 });
+    // A rate limit that was "reached" is still a rate limit, not an allowance gone for an hour.
+    for (const text of ["rate limit reached", "Rate limit exceeded", "429: limit reached"])
+      expect(limitIn(text, now), text).toEqual({ minutes: 5 });
+    expect(limitIn("Weekly limit reached", now)).toEqual({ minutes: 60 });
+    // A time said to be UTC is UTC whatever zone this machine is in.
+    const noon = new Date("2026-12-11T12:00:00Z");
+    expect(limitIn("usage limit reached; resets at 3pm UTC", noon)).toEqual({ minutes: 180 });
+    expect(limitIn("usage limit: try again at Dec 13th, 2026 12:00 AM UTC", noon)).toEqual({
+      minutes: 36 * 60,
+    });
     expect(limitIn("connection reset by peer", now)).toBeNull();
     expect(limitIn("fake-agent refuses boom", now)).toBeNull();
   });
@@ -83,6 +96,12 @@ describe("limits", () => {
     expect(scopeOf("zai-coding-plan/glm-5.3")).toBe("zai-coding-plan");
     expect(scopeOf("openrouter/anthropic/claude-opus-5.5")).toBe("openrouter/anthropic");
     expect(scopeOf("opus")).toBeNull();
+    // Hermes writes the provider before a colon; a tag after one is no provider.
+    expect(scopeOf("zai:glm-5.4")).toBe("zai");
+    expect(scopeOf("deepseek-r1:free")).toBeNull();
+    expect(resold("openrouter/anthropic/claude-opus-5.5")).toBe(true);
+    expect(resold("openrouter:anthropic/claude-opus-5.5")).toBe(true);
+    expect(resold("zai-coding-plan/glm-5.3")).toBe(false);
 
     const now = 1_000_000;
     markLimited("opencode", "zai-coding-plan/glm-5.3", 60, "quota exceeded", now);
@@ -106,5 +125,12 @@ describe("limits", () => {
     expect(limitsOf("claude-acp")).toEqual([]);
     expect(existsSync(path.join(home, ".herdr", "swarm", "limits", "claude-acp.json"))).toBe(false);
     clearLimited("never-marked", "x");
+
+    // A lock a dead holder left is taken, not waited on for good.
+    const record = path.join(home, "record.json");
+    mkdirSync(`${record}.lock`);
+    utimesSync(`${record}.lock`, new Date(Date.now() - 10_000), new Date(Date.now() - 10_000));
+    expect(withFileLock(record, () => "ran")).toBe("ran");
+    expect(existsSync(`${record}.lock`)).toBe(false);
   });
 });

@@ -267,6 +267,15 @@ describe("levels", () => {
     expect(pickRuns(file, rest, strict, offers).avoidUnknown).toEqual([]);
   });
 
+  it("takes a reseller for one however the agent spells it", () => {
+    // Hermes writes `provider:model`: paid by the token all the same, and left out by default.
+    const hermes = offersOf(file, [
+      cache("hermes", [["openrouter:anthropic/claude-opus-5.5", "Claude Opus 5.5"]], []),
+    ]);
+    expect(hermes).toMatchObject([{ model: "claude-opus-5-5", direct: false }]);
+    expect(pickRuns(file, hermes, { level: "frontier", random: seeded(1) }).runs).toEqual([]);
+  });
+
   it("keeps each plan's offer of one model: one out of tokens leaves the other", () => {
     const two = offersOf(file, [
       cache(

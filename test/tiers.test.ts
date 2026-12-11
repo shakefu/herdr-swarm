@@ -14,7 +14,7 @@ import {
   type TiersFile,
 } from "../src/tiers/build.ts";
 import { DEFAULTS, pinEffort, unrunnable } from "../src/tiers/efforts.ts";
-import { familyOf } from "../src/tiers/families.ts";
+import { CODING_FAMILIES, familyOf } from "../src/tiers/families.ts";
 import {
   fitFactor,
   labKey,
@@ -63,6 +63,13 @@ describe("model names", () => {
     expect(modelKey("mistral-medium-2604")).toBe("mistral-medium-2604");
     expect(modelKey("mistral-medium-2508")).toBe("mistral-medium-2508");
     expect(modelKey("claude-haiku-4-5-20251001")).toBe("claude-haiku-4-5");
+    // A provider path in front, a tag behind, a vendor with a colon.
+    expect(modelKey("openrouter/anthropic/claude-opus-5.5")).toBe("claude-opus-5-5");
+    expect(modelKey("deepseek-r1:free")).toBe("deepseek-r1");
+    expect(modelKey("anthropic/claude-opus-4-6:thinking")).toBe("claude-opus-4-6");
+    expect(modelKey("xai:grok-4")).toBe("grok-4");
+    expect(labKey("LiquidAI")).toBe(labKey("Liquid AI"));
+    expect(labKey("mistralai/mistral-large")).toBe("mistral");
     // One model that sources spell in two orders, or two ways.
     expect(modelKey("claude-4.1-opus")).toBe("claude-opus-4-1");
     expect(modelKey("Kimi 3.1 Pro")).toBe("kimi-k3-1-pro");
@@ -250,6 +257,11 @@ describe("families", () => {
     expect(familyOf("epoch:deepswe")).not.toBe(familyOf("vals:swebench"));
     // LiveBench's categories are different tasks, not one benchmark.
     expect(familyOf("livebench:coding")).not.toBe(familyOf("livebench:long_agentic"));
+    // LiveBench's everyday category names are not another source's benchmark of that stem.
+    expect(familyOf("livebench:math")).not.toBe(familyOf("benchlm:math500"));
+    expect(familyOf("livebench:coding")).not.toBe(familyOf("vals:coding_v2"));
+    expect(CODING_FAMILIES.has(familyOf("livebench:coding"))).toBe(true);
+    expect(CODING_FAMILIES.has(familyOf("livebench:long_agentic"))).toBe(true);
     expect(familyOf("benchlm:cursorBench41")).toBe("cursorbench");
     expect(familyOf("vals:mortgage_tax")).toBe("mortgagetax");
   });
@@ -475,6 +487,25 @@ describe("select", () => {
     // Not avoided, the leader keeps the frontier to itself.
     for (let i = 0; i < 30; i++)
       expect(select(file, { level: 0, available: only, random }).picks[0]?.model).toBe("alpha-2");
+  });
+
+  it("with strict, the kin of a model to avoid does not set the frontier's bar either", () => {
+    // alpha-2 leads and is avoided; alpha-mini is its kin. Of the rest gamma-2 is best, and
+    // delta-ish models more than a step under alpha-2 must still stand.
+    const table: TiersFile = {
+      ...file,
+      entries: [
+        entry("alpha-2", "alpha", 1.6, 8),
+        entry("alpha-next", "alpha", 1.55, 8),
+        entry("beta-2", "beta", 1.3, 2),
+      ],
+    };
+    const request = { level: 0, avoid: ["alpha-2"], random: seeded(2) };
+    expect(select(table, { ...request, strict: true }).picks.map((e) => e.model)).toEqual([
+      "beta-2",
+    ]);
+    // Without strict the kin stands, and is what is left to pick.
+    expect(select(table, request).picks.map((e) => e.model)).toEqual(["alpha-next"]);
   });
 
   it("runs a model's cheaper effort when cost is left out of the weighing", () => {
@@ -776,6 +807,31 @@ describe("sources", () => {
         },
       ],
     });
+    // As the JSON is read: nothing where lower is better or that Vals publishes itself, and a
+    // count is in range up to its own total, not up to 100.
+    const more = JSON.stringify({
+      items: [
+        { benchmarkKey: "halluc", name: "Halluc", lowerIsBetter: true, url: "x/benchmarks/halluc" },
+        { benchmarkKey: "valsTb", name: "Vals TB", url: "x/benchmarks/vals-tb" },
+        {
+          benchmarkKey: "bug-hunt-bench",
+          name: "Bug Hunt Bench",
+          url: "x/benchmarks/bug-hunt-bench",
+        },
+      ],
+    });
+    const odd = [
+      "## Scores by reasoning effort",
+      "### [Halluc](/benchmarks/halluc)",
+      "| Low | 15% |",
+      "### [Vals TB](/benchmarks/vals-tb)",
+      "| Low | 50% |",
+      "### [Bug Hunt Bench](/benchmarks/bug-hunt-bench)",
+      "| Max | 103 |",
+    ].join("\n");
+    expect(parseBenchlmEfforts([{ slug: "m", text: odd }], more).observations).toEqual([
+      { model: "m", effort: "max", bench: "benchlm:bug-hunt-bench", score: 103 / 105 },
+    ]);
     // Two versions share a link: the heading names the one, and each is read under its own key.
     const versions = [
       "## Scores by reasoning effort",
@@ -943,6 +999,14 @@ describe("sources", () => {
       },
       { model: "gpt-6-astra", effort: "high", bench: "livebench:coding", score: 0.8 },
     ]);
+    // A key the minifier left bare is read as a quoted one is.
+    expect(
+      parseLivebench(
+        "model,coding\nhy4,50\n",
+        "model,coding\n",
+        'x={hy4:{displayName:"Hy4",effort:"max"}}',
+      ).observations[0]?.effort,
+    ).toBe("max");
     // The page's script says what each model ran at; the CSV's ids are bare.
     const script =
       'x={"claude-opus-5.5":{displayName:"Claude Opus 5.5 (xhigh)",organization:"Anthropic",effort:"xhigh",reasoner:!0,notes:["a {b} c"]},"other":{displayName:"Other",url:"u"}}';
@@ -1277,7 +1341,15 @@ describe("loadSources", () => {
         items: [{ benchmarkKey: "b", name: "B", url: "x/benchmarks/b" }],
       });
       put("benchlm/models.json", {
-        items: [{ slug: "alpha", model: "Alpha", benchmarks: { coding: { b: 50, c: 60 } } }],
+        items: [
+          // No date here must not undo the date another source gave the model.
+          {
+            slug: "alpha",
+            model: "Alpha",
+            releaseDate: "",
+            benchmarks: { coding: { b: 50, c: 60 } },
+          },
+        ],
       });
       put("benchlm/models/alpha.md", page(50));
       put("benchlm/models/beta.md", page(40));
@@ -1285,9 +1357,10 @@ describe("loadSources", () => {
       // Epoch marks who can run a model: one it calls unreleased is in no source's results.
       put(
         "epoch/model_metadata.csv",
-        "model_version,model_group,date,accessibility\nbeta,Beta,2026-01-01,Unreleased\n",
+        "model_version,model_group,date,accessibility\nbeta,Beta,2026-01-01,Unreleased\nalpha,Alpha,2026-02-02,API access\n",
       );
       const loaded = loadSources(cache);
+      expect(loaded.released.get("alpha")).toBe("2026-02-02");
       expect(loaded.observations.map((o) => o.model).sort()).toEqual([
         "alpha",
         "alpha",

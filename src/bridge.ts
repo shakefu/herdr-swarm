@@ -767,7 +767,7 @@ export class Bridge {
         if (stopReason === "error")
           this.store.state.error = `${this.store.state.error ?? limit.message} [${note}]`;
         this.line(`herdr-swarm: ${note}`, STYLE.dim);
-      } else if (stopReason === "end_turn" && reply) clearLimited(this.app, model);
+      } else if (stopReason === "end_turn" && (reply || worked)) clearLimited(this.app, model);
     } catch {
       /* the mark is a convenience: the turn does not depend on it */
     }

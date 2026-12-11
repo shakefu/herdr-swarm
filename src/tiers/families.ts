@@ -57,6 +57,13 @@ const STEMS: Array<[RegExp, string]> = [
  * prefix (`aa`, `vals`) and a trailing version.
  */
 export function familyOf(bench: string): string {
+  // LiveBench's categories are tasks of its own under everyday names: `math` there is not
+  // another source's `math500`.
+  if (bench.startsWith("livebench:"))
+    return `livebench${bench
+      .slice(10)
+      .toLowerCase()
+      .replace(/[^a-z0-9]/g, "")}`;
   const name = bench
     .slice(bench.indexOf(":") + 1)
     .toLowerCase()
@@ -83,5 +90,6 @@ export const CODING_FAMILIES = new Set([
   "srebench",
   "skillsbench",
   "coding",
-  "longagentic",
+  "livebenchcoding",
+  "livebenchlongagentic",
 ]);

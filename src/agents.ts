@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { agentCacheFile } from "./paths.ts";
 import { findCommand, loadRegistry, type AgentEntry } from "./registry.ts";
 import { findConfigOption, type ConfigOption } from "./state.ts";
-import { formatTable, writePrivateFile } from "./util.ts";
+import { formatTable, withFileLock, writePrivateFile } from "./util.ts";
 
 /**
  * What a registry agent offered at its last session start: the file
@@ -33,16 +33,18 @@ export function writeAgentCache(
   version: string | null,
   config: ConfigOption[],
 ): void {
-  // What earlier sessions learnt of each model's efforts outlives this one's start.
-  const efforts = readAgentCache(agent)?.efforts;
-  const cache: AgentCache = {
-    agent,
-    version,
-    at: Date.now(),
-    config,
-    ...(efforts ? { efforts } : {}),
-  };
-  writePrivateFile(agentCacheFile(agent), `${JSON.stringify(cache, null, 2)}\n`);
+  withFileLock(agentCacheFile(agent), () => {
+    // What earlier sessions learnt of each model's efforts outlives this one's start.
+    const efforts = readAgentCache(agent)?.efforts;
+    const cache: AgentCache = {
+      agent,
+      version,
+      at: Date.now(),
+      config,
+      ...(efforts ? { efforts } : {}),
+    };
+    writePrivateFile(agentCacheFile(agent), `${JSON.stringify(cache, null, 2)}\n`);
+  });
 }
 
 /**
@@ -52,12 +54,18 @@ export function writeAgentCache(
  */
 export function recordModelEfforts(agent: string, config: ConfigOption[]): void {
   const model = findConfigOption(config, "model")?.current;
-  const cache = readAgentCache(agent);
-  if (typeof model !== "string" || !model || !cache) return;
+  if (typeof model !== "string" || !model) return;
   const offered = (findConfigOption(config, "effort")?.options ?? []).map((v) => v.value);
-  if (JSON.stringify(cache.efforts?.[model]) === JSON.stringify(offered)) return;
-  const next: AgentCache = { ...cache, efforts: { ...cache.efforts, [model]: offered } };
-  writePrivateFile(agentCacheFile(agent), `${JSON.stringify(next, null, 2)}\n`);
+  const same = (cache: AgentCache | null): boolean =>
+    !cache || JSON.stringify(cache.efforts?.[model]) === JSON.stringify(offered);
+  // Looked at first without the lock: after a model's first run there is nothing new.
+  if (same(readAgentCache(agent))) return;
+  withFileLock(agentCacheFile(agent), () => {
+    const cache = readAgentCache(agent);
+    if (!cache || same(cache)) return;
+    const next: AgentCache = { ...cache, efforts: { ...cache.efforts, [model]: offered } };
+    writePrivateFile(agentCacheFile(agent), `${JSON.stringify(next, null, 2)}\n`);
+  });
 }
 
 /** The efforts `cache`'s agent offers on `model`: what a session on it listed, else the default model's. */

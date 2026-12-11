@@ -15,7 +15,7 @@ import { readFileSync, rmSync } from "node:fs";
 import path from "node:path";
 
 import { tokenDir } from "./paths.ts";
-import { writePrivateFile } from "./util.ts";
+import { withFileLock, writePrivateFile } from "./util.ts";
 
 /** One mark: who is out, for which of its providers, and until when. */
 export interface Limit {
@@ -41,8 +41,11 @@ const RATE_MINUTES = 5;
 /** No mark lasts longer, whatever the agent said: a week is the longest allowance there is. */
 const MAX_MINUTES = 7 * 24 * 60;
 
+/** An allowance is spent, said outright. */
 const SPENT =
-  /usage[ _]?limit|quota (?:exceeded|exhausted|reached)|exceeded your (?:current )?quota|out of (?:credits|tokens|usage)|insufficient (?:credits?|balance|quota)|credit balance is too low|limit (?:reached|exceeded)|hit your (?:\w+ )?limit|resource[_ ]exhausted/i;
+  /usage[ _]?limit|quota (?:exceeded|exhausted|reached)|exceeded your (?:current )?quota|out of (?:credits|tokens|usage)|insufficient (?:credits?|balance|quota)|credit balance is too low|hit your (?:\w+ )?limit|resource[_ ]exhausted/i;
+/** A limit of some kind was reached: an allowance, unless the text says it is a rate. */
+const REACHED = /limit (?:reached|exceeded)/i;
 const RATE = /rate[- ]limit|too many requests|\b429\b|overloaded/i;
 
 const UNITS: Record<string, number> = { s: 1 / 60, m: 1, h: 60, d: 24 * 60 };
@@ -53,12 +56,14 @@ const UNITS: Record<string, number> = { s: 1 / 60, m: 1, h: 60, d: 24 * 60 };
  * 2026 12:49 AM", read as local time).
  */
 function statedMinutes(text: string, now: Date): number | null {
+  // A time said to be UTC is that, whatever zone this machine is in; else it is local.
+  const utc = /\d\s*(?:[ap]m)?\s*\(?(?:utc|gmt)\b/i.test(text);
   const dated =
     /\b(?:again|resets?|until)(?:\s+(?:at|on))?\s+([A-Z][a-z]{2,8})\.?\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(\d{4}),?\s+(?:at\s+)?(\d{1,2}:\d\d(?:\s*[AP]M)?)/i.exec(
       text,
     );
   if (dated) {
-    const at = Date.parse(`${dated[1]} ${dated[2]}, ${dated[3]} ${dated[4]}`);
+    const at = Date.parse(`${dated[1]} ${dated[2]}, ${dated[3]} ${dated[4]}${utc ? " UTC" : ""}`);
     if (Number.isFinite(at) && at > now.getTime()) return (at - now.getTime()) / MINUTE;
   }
   // The same with no year ("resets Dec 15, 9am"): the next such day.
@@ -80,8 +85,9 @@ function statedMinutes(text: string, now: Date): number | null {
   if (!clock) return null;
   const hour = (Number(clock[1]) % 12) + (clock[3]?.toLowerCase() === "pm" ? 12 : 0);
   const at = new Date(now);
-  at.setHours(hour, Number(clock[2] ?? 0), 0, 0);
-  if (at <= now) at.setDate(at.getDate() + 1);
+  if (utc) at.setUTCHours(hour, Number(clock[2] ?? 0), 0, 0);
+  else at.setHours(hour, Number(clock[2] ?? 0), 0, 0);
+  if (at <= now) at.setTime(at.getTime() + 24 * 60 * MINUTE);
   return (at.getTime() - now.getTime()) / MINUTE;
 }
 
@@ -90,8 +96,10 @@ function statedMinutes(text: string, now: Date): number | null {
  * how many minutes; null when it says neither.
  */
 export function limitIn(text: string, now = new Date()): { minutes: number } | null {
-  const spent = SPENT.test(text);
-  if (!spent && !RATE.test(text)) return null;
+  const rate = RATE.test(text);
+  // "rate limit reached" is a rate limit, five minutes, not an allowance gone for an hour.
+  const spent = SPENT.test(text) || (REACHED.test(text) && !rate);
+  if (!spent && !rate) return null;
   // A reset given as a number: seconds since the epoch after a bar (Claude Code's
   // "usage limit reached|1797000000"), or `retry_after_ms` in an error's data.
   const epoch = /\|(\d{10})\b/.exec(text)?.[1];
@@ -128,17 +136,33 @@ export function turnLimit(
   for (const text of [turn.error, turn.reply]) {
     const message = (text ?? "").trim();
     if (!message || (text === turn.reply && message.length > NOTICE_CHARS)) continue;
-    if (text === turn.reply && !SPENT.test(message)) continue;
+    if (text === turn.reply && !(SPENT.test(message) || REACHED.test(message))) continue;
+    if (text === turn.reply && RATE.test(message) && !SPENT.test(message)) continue;
     const found = limitIn(message, now);
     if (found) return { ...found, message: message.slice(0, NOTICE_CHARS) };
   }
   return null;
 }
 
-/** The plan a model is on within its agent: the path in front of its name, or null. */
+/**
+ * The plan a model is on within its agent: the path in front of its name
+ * (`zai-coding-plan/glm-5.3`), or the provider an agent writes before a
+ * colon (Hermes: `zai:glm-5.4`); null when the value is the name alone.
+ */
 export function scopeOf(model: string | null | undefined): string | null {
-  const at = (model ?? "").lastIndexOf("/");
-  return at > 0 ? (model ?? "").slice(0, at) : null;
+  const value = model ?? "";
+  const slash = value.lastIndexOf("/");
+  if (slash > 0) return value.slice(0, slash);
+  const colon = value.indexOf(":");
+  return colon > 0 &&
+    !/^(free|thinking|tee|beta|extended|nitro|online|floor)$/.test(value.slice(colon + 1))
+    ? value.slice(0, colon)
+    : null;
+}
+
+/** Whether an agent reaches `model` through a reseller, paid by the token: OpenRouter, in either spelling. */
+export function resold(model: string): boolean {
+  return /(^|[/:])openrouter[/:]/i.test(model);
 }
 
 function limitsDir(): string {
@@ -174,19 +198,23 @@ export function markLimited(
 ): Limit {
   const scope = scopeOf(model);
   const mark: Limit = { agent, scope, at: now, until: now + minutes * MINUTE, message };
-  writeLimits(agent, [...limitsOf(agent, now).filter((m) => m.scope !== scope), mark]);
+  withFileLock(limitsFile(agent), () =>
+    writeLimits(agent, [...limitsOf(agent, now).filter((m) => m.scope !== scope), mark]),
+  );
   return mark;
 }
 
 /** Take the mark of the plan `model` is on away: a turn there went through. */
 export function clearLimited(agent: string, model: string | null | undefined): void {
   const scope = scopeOf(model);
-  const marks = limitsOf(agent);
-  if (marks.some((mark) => mark.scope === scope))
+  // Looked at first without the lock: nearly every turn finds nothing to clear.
+  if (!limitsOf(agent).some((mark) => mark.scope === scope)) return;
+  withFileLock(limitsFile(agent), () =>
     writeLimits(
       agent,
-      marks.filter((mark) => mark.scope !== scope),
-    );
+      limitsOf(agent).filter((mark) => mark.scope !== scope),
+    ),
+  );
 }
 
 /** The mark that keeps `agent` from running `model` now, if any. */

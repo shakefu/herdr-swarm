@@ -15,7 +15,7 @@ import { readFileSync } from "node:fs";
 import bundled from "../data/tiers.json" with { type: "json" };
 
 import { listAgents, modelEfforts, readAgentCache, type AgentCache } from "./agents.ts";
-import { limitOn, limitsOf, scopeOf, type Limit } from "./limits.ts";
+import { limitOn, limitsOf, resold, scopeOf, type Limit } from "./limits.ts";
 import { findConfigOption } from "./state.ts";
 import { formatTable } from "./util.ts";
 import type { TierEntry, TiersFile } from "./tiers/build.ts";
@@ -96,7 +96,7 @@ export function offersOf(file: TiersFile, caches: AgentCache[]): Offer[] {
         value: option.value,
         model,
         efforts: modelEfforts(cache, option.value),
-        direct: !/(^|\/)openrouter\//.test(option.value),
+        direct: !resold(option.value),
       });
     }
   }

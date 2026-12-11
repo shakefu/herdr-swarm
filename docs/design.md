@@ -2102,7 +2102,7 @@ at the pick.
 - An entry whose error is over `method.maxError` (twice the median), or
   that has none, is never picked.
 - With the leader in `avoid`, `frontier` counts down from the best model
-  that is not avoided: the best of the rest, where it used to be nothing
+  that is not avoided (with `strict`, nor alike one that is): the best of the rest, where it used to be nothing
   when the rest sat more than a step under the leader. With `costPull:
   0` a model still stands with its cheaper effort.
 - `standings` runs the same pick many times and gives the share of each
@@ -2153,7 +2153,11 @@ at the pick.
   and refused with `strict`: passed on as it was, it matched nothing and
   "not like X" avoided nothing.
 - An agent's offers of one model are kept per plan (the provider path of
-  the value), so one plan out of tokens leaves the other.
+  the value, or what Hermes writes before a colon), so one plan out of
+  tokens leaves the other. A reseller is OpenRouter under either
+  spelling (`openrouter/…`, `openrouter:…`): matched on the first alone,
+  Hermes's OpenRouter models passed for a plan and were picked by
+  default.
 - The effort is always set where the agent has an effort option. An
   entry with a stated effort needs an agent that offers that value. An
   entry with none (`unknown`) is run at the model's API default
@@ -2196,7 +2200,12 @@ at the pick.
   longer reply is never read: an agent working on rate limiting writes
   these words all day. A reply counts only from a turn that ran no tool,
   and only when it says an allowance is spent: "added retry on 429
-  responses" at the end of a turn's work marked the agent at first. A match writes a mark,
+  responses" at the end of a turn's work marked the agent at first. "Rate
+  limit reached" is a rate limit, five minutes, though it says a limit
+  was reached; a reset time said to be UTC is read as UTC. A mark is read
+  and written under a lock (`withFileLock`, a folder beside the file), as
+  the agent record is: of 32 bridges marking at once, 24 marks survived
+  without it. A match writes a mark,
   `~/.herdr/swarm/limits/<agent>.json`, for the time the text states
   ("in 2 hours", "resets at 3pm"), else an hour for an allowance and
   five minutes for a rate limit, a week at most. Its scope is the

@@ -67,7 +67,11 @@ export function modelKey(name: string): string {
   return (
     name
       .toLowerCase()
-      .replace(/^[^/:]*[/:]\s*/, "")
+      // A provider path (`openrouter/anthropic/x`), a tag behind (`x:free`, `x:thinking`), a
+      // vendor in front (`OpenAI: x`, `xai:x`).
+      .replace(/^.*\//, "")
+      .replace(/:(free|thinking|tee|beta|extended|nitro|online|floor)$/, "")
+      .replace(/^[^:]*:\s*/, "")
       .replace(/\(.*?\)/g, "")
       .trim()
       .replace(/[._\s]+/g, "-")
@@ -270,6 +274,8 @@ const LAB_ALIASES: Record<string, string> = {
   spacexai: "xai",
   x: "xai",
   qwen: "alibaba",
+  liquidai: "liquid",
+  mistralai: "mistral",
   // A model's family name, where a caller gives that for the lab.
   claude: "anthropic",
   gpt: "openai",

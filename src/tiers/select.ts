@@ -248,10 +248,20 @@ export function select(file: TiersFile, request: Request): Selection {
   if (!entries.length) return none;
   const models = byModelOf(entries);
   const avoided = new Set((request.avoid ?? []).map(modelKey));
-  // At the frontier a model to avoid does not set the bar: with the leader ruled out, the
-  // best is the best of the rest, not nothing.
-  const ranked =
-    level === 0 ? new Map([...models].filter(([model]) => !avoided.has(model))) : models;
+  const like = likeness(file);
+  // A model to avoid that the table does not list still has no lab to go by.
+  const references: Array<{ model: string; lab: string | null }> = [...avoided].map((model) => ({
+    model,
+    lab: file.entries.find((e) => e.model === model)?.lab ?? null,
+  }));
+  /** How like the closest of `others` an entry is: under `ALIKE` it brings something different. */
+  const closest = (entry: TierEntry, others: typeof references): number =>
+    others.reduce((most, other) => Math.max(most, like(entry, other)), -1);
+  // At the frontier a model that cannot be picked does not set the bar: with the leader ruled
+  // out (and, with `strict`, its kin), the best is the best of the rest, not nothing.
+  const out = (own: TierEntry[]): boolean =>
+    own.some((e) => avoided.has(e.model) || (request.strict && closest(e, references) >= ALIKE));
+  const ranked = level === 0 ? new Map([...models].filter(([, own]) => !out(own))) : models;
   const { bar: barOf } = bars(file, ranked.size ? ranked : models);
   const last = LEVELS.indexOf("cheap");
   const bar = barOf(level);
@@ -283,15 +293,6 @@ export function select(file: TiersFile, request: Request): Selection {
     );
     byModel.set(model, { entry: cheapest, draw: drawOf(cheapest) });
   }
-  const like = likeness(file);
-  // A model to avoid that the table does not list still has no lab to go by.
-  const references: Array<{ model: string; lab: string | null }> = [...avoided].map((model) => ({
-    model,
-    lab: file.entries.find((e) => e.model === model)?.lab ?? null,
-  }));
-  /** How like the closest of `others` an entry is: under `ALIKE` it brings something different. */
-  const closest = (entry: TierEntry, others: typeof references): number =>
-    others.reduce((most, other) => Math.max(most, like(entry, other)), -1);
   let pool = [...byModel.values()].filter(
     (c) =>
       !avoided.has(c.entry.model) && !(request.strict && closest(c.entry, references) >= ALIKE),
