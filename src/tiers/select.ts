@@ -153,7 +153,8 @@ function timer(file: TiersFile): (entry: TierEntry) => number {
  * a model with many thin entries that many chances at a lucky one.
  *
  * At the frontier a model stands with the entry it can best be held to, so
- * no model leads on four results, and the highest draws win. At the levels
+ * no model leads on four results; only a model that measures within one
+ * step of the best stands at all; and the highest draws win. At the levels
  * under it an entry clears the bar or not on the model's draw, each model
  * stands with its cheapest entry that cleared (a frontier model at low
  * effort can be the bargain), and the pick among models is weighted by
@@ -187,7 +188,10 @@ export function select(file: TiersFile, request: Request): Selection {
     const drawOf = (e: TierEntry): number => e.ability + (e.error ?? 0) * off;
     if (level === 0) {
       const held = solid(own);
-      byModel.set(model, { entry: held, draw: drawOf(held) });
+      // The frontier is for a model that measures near the top. One far under it with a wide
+      // error would win a draw now and then on the error alone, which is not being the best.
+      if (held.ability >= leader - file.method.step)
+        byModel.set(model, { entry: held, draw: drawOf(held) });
       continue;
     }
     // Under the floor a model is weak only if all of it is: its best entry decides.

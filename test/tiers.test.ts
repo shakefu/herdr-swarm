@@ -356,6 +356,24 @@ describe("select", () => {
     expect(share["lucky"]).toBeUndefined();
   });
 
+  it("keeps a model far under the best out of the frontier, however unsure its ability", () => {
+    // `wide` measures 0.6 under the leader with an error that would carry it there one draw in forty.
+    const loose: TiersFile = {
+      ...file,
+      method: { ...file.method, maxError: 0.4 },
+      entries: [...file.entries, entry("wide", "omega", 1.0, 1, { error: 0.35, benchmarks: 8 })],
+    };
+    const share = Object.fromEntries(
+      standings(loose, { level: 0, random: seeded(5) }, 3000).map((s) => [s.model, s.share]),
+    );
+    expect(share["wide"]).toBeUndefined();
+    expect(share["alpha-2"]).toBeGreaterThan(0.3);
+    // It is still a pick under the frontier, where it clears a bar on its measured ability.
+    expect(
+      standings(loose, { level: "cheap", random: seeded(5) }, 1500).some((s) => s.model === "wide"),
+    ).toBe(true);
+  });
+
   it("holds a model at level 0 to its solid entry, not to a thin one that measured higher", () => {
     const picked = new Set<string>();
     const random = seeded(9);

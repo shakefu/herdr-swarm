@@ -2011,7 +2011,11 @@ at the pick.
   benchmarks and are wrong together). A model just under a bar clears it
   on some draws, in proportion to its error; that is the soft edge, and
   it is also why two picks at one level differ.
-- At `frontier` cost does not count. A model stands with the entry it can
+- At `frontier` only a model that measures within one `method.step` of
+  the best stands: a model far under it with a wide error would
+  otherwise win a draw now and then on the error alone (Sakana
+  Fugu-Ultra, at 1.03 ± 0.31 against a leader at 1.66, took 1.2% of
+  frontier picks). Cost does not count. A model stands with the entry it can
   best be held to (ability less two errors, so no model leads on four
   results) and the highest draw wins. On 2026-12-08 that picked
   `gpt-6-2-astra` 40% of the time, `claude-fable-5-2` 32%,
