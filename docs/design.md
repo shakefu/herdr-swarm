@@ -1917,6 +1917,20 @@ picks from it.
   that changes shape yields nothing; a source that cannot be fetched is
   reported and skipped; and the build fails under fifty entries rather
   than write a thin table.
+- Unstated efforts (`efforts.ts`): most rows name no effort, and "default"
+  is three things: the level an API uses when a request sets none, the
+  level a vendor's agent starts at, and the level a person last picked
+  there (Claude Code saves one per model, Codex one for all). They
+  differ: Fable 5.2 is `high` at the API and `medium` in Claude Code. A
+  hand-kept table gives each documented model its API level and its
+  highest, and a row with no effort is given the one its source ran at,
+  where the source says: Vals runs at the highest setting (Gemini with
+  none set), and OpenRouter and LiveBench send none. The other sources do
+  not say, BenchLM above all, and their rows keep `unknown`: 72% of
+  results on 2026-12-10. The table also lists what is not a model
+  (Sakana's Fugu calls other vendors' models), which is left out.
+- A pick must always set an effort: an agent asked for its default gives
+  whatever was last saved in it.
 - Names: `modelKey` gives one spelling across sources (lower case, no
   vendor prefix, `.` and `_` as `-`, no snapshot date). The same key is
   what a model name an agent offers is matched against. `labKey` does the

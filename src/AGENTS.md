@@ -25,7 +25,9 @@
 - `tiers/`: model selection by level; nothing in the CLI imports it
   yet. `fit.ts`: the arithmetic, pure (`modelKey`, `labKey`, `fitFactor`,
   `seeded`, `normal`). `families.ts`: `familyOf`, which benchmarks are
-  one benchmark. `sources.ts`: the fetch into `.cache/tiers` and the
+  one benchmark. `efforts.ts`: `DEFAULTS`, each model's API
+  default and highest effort, kept by hand from vendor docs; `pinEffort`,
+  which gives an unstated row the level its source ran at; `NOT_MODELS`. `sources.ts`: the fetch into `.cache/tiers` and the
   parsers, one per source (`parseEpoch`, `parseVals`, `parseBenchlm`,
   `parseTbench`, `parseLivebench`, `parseArena`, `parseRebench`,
   `parseOpenrouter`, `parseTau`, `parseVectara`, `parseMazur`,

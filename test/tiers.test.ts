@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { buildEntries, similarity, type TierEntry, type TiersFile } from "../src/tiers/build.ts";
+import { DEFAULTS, NOT_MODELS, pinEffort } from "../src/tiers/efforts.ts";
 import { familyOf } from "../src/tiers/families.ts";
 import {
   fitFactor,
@@ -919,5 +920,34 @@ describe("sources", () => {
     expect(familyOf("rebench:swe-rebench")).toBe("swerebench");
     expect(familyOf("benchlm:sweRebench")).toBe("swerebench");
     expect(familyOf("benchlm:sweVerified")).toBe("swebench");
+  });
+
+  it("gives an unstated effort the level the source ran at, where the source says", () => {
+    const row = (bench: string, model: string, effort = "unknown"): Observation => ({
+      model,
+      effort,
+      bench,
+      score: 0.5,
+    });
+    const pinned = (bench: string, model: string, effort?: string) =>
+      pinEffort(row(bench, model, effort)).effort;
+    // Vals runs a model at its highest setting, and Gemini with none set.
+    expect(pinned("vals:swebench", "claude-opus-5-5")).toBe("max");
+    expect(pinned("vals:swebench", "gemini-4-neon")).toBe("high");
+    expect(pinned("vals:swebench", "gemini-4-carbon")).toBe("medium");
+    // OpenRouter and LiveBench send none, so the API's own level applied.
+    expect(pinned("openrouter:gpqa_diamond", "claude-opus-5-5")).toBe("medium");
+    expect(pinned("livebench:coding", "claude-fable-5-2")).toBe("high");
+    expect(pinned("openrouter:gpqa_diamond", "gpt-5-4")).toBe("none");
+    // No documented default, a source that does not say, a model not in the table, a stated effort: left alone.
+    expect(pinned("openrouter:gpqa_diamond", "gpt-6-2-astra")).toBe("unknown");
+    expect(pinned("vals:swebench", "gpt-6-2-astra")).toBe("max");
+    expect(pinned("benchlm:swePro", "claude-opus-5-5")).toBe("unknown");
+    expect(pinned("vals:swebench", "some-new-model")).toBe("unknown");
+    expect(pinned("vals:swebench", "claude-opus-5-5", "low")).toBe("low");
+    expect(Object.values(DEFAULTS).every((d) => d.api !== "unknown" && d.top !== "unknown")).toBe(
+      true,
+    );
+    expect(NOT_MODELS.has("sakana-fugu-ultra")).toBe(true);
   });
 });

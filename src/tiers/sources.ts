@@ -8,6 +8,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
+import { NOT_MODELS, pinEffort } from "./efforts.ts";
 import { EFFORTS, labKey, modelKey, splitEffort, type Observation } from "./fit.ts";
 
 export interface SourceInfo {
@@ -890,7 +891,10 @@ export function loadSources(cache: string): Loaded & { files: Record<string, num
   const merge = (part: Loaded, source: string): void => {
     if (!part.observations.length) return;
     files[source] = (files[source] ?? 0) + 1;
-    all.observations.push(...part.observations);
+    // An unstated effort is given the level the source ran at, where it says how it runs models.
+    all.observations.push(
+      ...part.observations.filter((o) => !NOT_MODELS.has(o.model)).map(pinEffort),
+    );
     for (const [k, v] of part.released) all.released.set(k, v);
     for (const [k, v] of part.names) if (!all.names.has(k)) all.names.set(k, v);
     for (const [k, v] of part.labs) if (!all.labs.has(k)) all.labs.set(k, v);
