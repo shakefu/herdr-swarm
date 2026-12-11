@@ -185,13 +185,15 @@ function bars(
  * of a pick: a draw moves an entry near a bar across it, and at `frontier`
  * a model is only ever picked at the one entry it can best be held to
  * (`held`), so an effort with a handful of results that measured high is
- * listed there and not picked there. null: the ability is too unsure for
- * the entry to be picked at all.
+ * listed there and not picked there. With `available` the levels count
+ * down from the best entry it passes, as a pick's do. null: the entry
+ * cannot be picked, its ability too unsure or not `available`.
  */
 export function levelsOf(
   file: TiersFile,
+  available?: (entry: TierEntry) => boolean,
 ): Array<{ entry: TierEntry; level: LevelName | null; held: boolean }> {
-  const pickable = field(file, { level: 0 });
+  const pickable = field(file, { level: 0, ...(available ? { available } : {}) });
   const models = byModelOf(pickable);
   const { bar } = bars(file, models);
   const known = new Set(pickable);

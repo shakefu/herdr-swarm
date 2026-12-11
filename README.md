@@ -587,6 +587,27 @@ command combine with yours:
 machine, use `hc run --on <machine> <template> "<task>"`, which runs the
 template's own agent.
 
+With `--level`, the model is picked for you and the agent is optional:
+
+```sh
+herdr-swarm spawn --level strong --task "implement the retry"
+herdr-swarm spawn --level frontier --avoid claude-fable-5-2 --task "review this diff"
+herdr-swarm spawn codex-acp --level cheap --fast --task "rename the flag"
+```
+
+See [Model by level](#model-by-level). It prints the pick on stderr
+(`picked at strong: claude-acp opus medium`) and cannot be combined with
+`--model`, `--effort`, `--template` or `--on`.
+
+### `herdr-swarm models [--level LEVEL ...] [--agent NAME] [--resellers] [--json]`
+
+Without `--level`: every model at every effort that an agent here can
+run, the best first, with its level, the agent, the effort that would be
+set, and its measured ability and cost. With `--level` it picks, as
+`spawn --level` would, and starts nothing: `--count N` for several unlike
+models, `--avoid MODEL,...`, `--fast`. `--json` gives the rows, or
+`{level, picks, short, avoidIgnored, alikeRepeated}`.
+
 ### `herdr-swarm ls [--json] [--all]`
 
 The swarm as seen from this terminal: bridges, template runs and anything
@@ -807,6 +828,50 @@ MCP server lists them per agent in its `guide`, and the spawn dialog
 fills its selectors from it. An agent that has never run on this machine
 has no record yet.
 
+### Model by level
+
+Naming a model means knowing which models each agent offers and how good
+each is this month. A level says what the work needs instead, and any
+agent here that offers a model at the level may take it:
+
+| Level      | What is picked                                                                    |
+| ---------- | --------------------------------------------------------------------------------- |
+| `frontier` | the best model that can be run here, whatever it costs                            |
+| `strong`   | at least a third of the way down from the best to the floor; the cheaper likelier |
+| `standard` | at least two thirds of the way down                                               |
+| `cheap`    | anything over the floor: the weakest model still worth running as a coding agent  |
+| `weak`     | a model under that floor, for when a weak reader is the point                     |
+
+`herdr-swarm spawn --level LEVEL`, the `level` input of the `spawn` tool
+and `herdr-swarm models` all go through the same pick:
+
+- The table is `data/tiers.json`: an ability with its error, and a cost,
+  for each model at each effort, fitted from public benchmark results. It
+  is built into the program and rebuilt weekly (`script/tiers`; the
+  `Model table` workflow opens a pull request). `HERDR_SWARM_TIERS` names
+  a file to use in its place.
+- A model can be picked when an installed agent's record (above) lists
+  it, under whatever spelling: `opus`, `gpt-6.1-terra`,
+  `zai-coding-plan/glm-5.3`. An agent that has not run here yet offers
+  nothing. `frontier` is the best of what the agents here offer.
+- A pick is a draw. Under `frontier`, among the models that clear the
+  bar the cheaper are the likelier, so repeated spawns spread over the
+  agents and plans here instead of landing on one.
+- The effort is always set when the agent has one: the level the model
+  was measured at, or the model's API default where the benchmarks did
+  not say (not its highest, which costs several times more for little).
+- `--avoid` (`avoid`) names models to pick unlike: another lab's model,
+  or one measured to behave differently. `--count` on `models`, and the
+  `pick_models` tool, give several models unlike each other. When only
+  like models are left one is picked and the result says so.
+- `--fast` (`fast`) prefers the quicker models over the bar; price still
+  counts. Not at `frontier`.
+- Models an agent reaches through a reseller (`openrouter/...`) are paid
+  by the token and are left out unless `--resellers` (`resellers`) is
+  given.
+- Not with `--on`: what the agents of another machine offer is not known
+  here.
+
 ## Swarm tools
 
 Every session the bridge starts gets a stdio MCP server, `herdr-swarm mcp`,
@@ -823,7 +888,8 @@ them to the agent at all.
 
 | Tool                | Input                                                                                                                       | Result                                                                                                    |
 | ------------------- | --------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
-| `spawn`             | `agent` or `template`, `task?`, `name?`, `cwd?`, `permissions?`, `model?`, `effort?`, `show?`, `notify?`, `outlive?`, `on?` | `{terminal, agent, name, parent, cwd, permissions, model?, effort?, template?, firstMessage?, warnings?}`; returns at once |
+| `spawn`             | `agent` or `template`, `task?`, `name?`, `cwd?`, `permissions?`, `model?`, `effort?`, `level?` (with `avoid?`, `fast?`, `resellers?`), `show?`, `notify?`, `outlive?`, `on?` | `{terminal, agent, name, parent, cwd, permissions, model?, effort?, template?, firstMessage?, warnings?}`; returns at once |
+| `pick_models`       | `level`, `count?`, `avoid?`, `fast?`, `resellers?`, `agent?` | `{level, picks: [{agent, model, effort, key, name, lab, measuredAt, ability, error, cost}], short, avoidIgnored, alikeRepeated}`; starts nothing |
 | `prompt`            | `terminal`, `text`                                                                                                          | `{turn}` (bridge) or hc's `{started, status, turn}`                                                       |
 | `wait`              | `terminal` or `terminals[]`, `timeoutSeconds?` (default 600, capped; see below)                                             | `{settled, reason, status, stopReason, turn, reply, pendingPermissions, exit}`                            |
 | `read`              | `terminal`, `turns?` (default 1), `maxChars?` (default 16000)                                                               | `{terminal, text}`: the last turns (bridge) or the screen (`hc read`)                                     |

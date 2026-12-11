@@ -36,6 +36,8 @@ the swarm, and bridges it to A2A agents outside Herdr. One bundle:
 
 - `prek install` once: the hooks run `script/lint` and require
   conventional-commit messages.
+- `.github/workflows/tiers.yaml` rebuilds `data/tiers.json` weekly and
+  opens a pull request with it.
 - CI (`.github/workflows/ci.yaml`) runs `script/lint`, `script/build` and
   `script/test` on every pull request and on `main`, on Linux. Merge on
   green: the suite takes about a minute locally, eight there.
@@ -58,7 +60,8 @@ pnpm install
 script/build                 # esbuild bundle, version injected
 script/test                  # vitest run; args pass through: script/test test/swarm.test.ts
 script/lint                  # tsc, eslint, prettier on src and test; tsc per mod
-script/tiers                 # refetch the benchmark sources and rewrite data/tiers.json (--offline: from .cache/tiers)
+script/tiers                 # refetch the benchmark sources and rewrite data/tiers.json (--offline: from .cache/tiers;
+                             # --strict: fail when a source reads fewer files than the committed table had)
 script/check-mods            # load and type-check each mod on a scratch copy (needs herdr-app)
 prek run --all-files         # the pre-commit hooks
 script/install               # build, wrapper in ~/.local/bin, mods, missing or unedited templates, dock,

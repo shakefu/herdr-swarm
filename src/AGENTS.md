@@ -22,8 +22,14 @@
   handled events held as notes, `due()`), and, when
   it exits, the interrupt and release of adopted members and the removal
   of its own role label (`leave`, started by `beginClose`).
-- `tiers/`: model selection by level; nothing in the CLI imports it
-  yet. `fit.ts`: the arithmetic, pure (`modelKey`, `labKey`, `fitFactor`, `modelsPer`,
+- `levels.ts`: a level as something to run here: `loadTiers` (the
+  bundled `data/tiers.json`, or `HERDR_SWARM_TIERS`), `tableModel` and
+  `offersOf` (an agent's spelling of a model to the table's key),
+  `effortFor` (the effort to set for an entry), `pickRuns` and
+  `runnable`, and over the agents installed here `pickHere` and
+  `pickForSpawn`. Uses `agents.ts`, `state.ts`, `util.ts` and `tiers/`;
+  `cli.ts` and `mcp.ts` use it.
+- `tiers/`: model selection by level, reached through `levels.ts`. `fit.ts`: the arithmetic, pure (`modelKey`, `labKey`, `fitFactor`, `modelsPer`,
   `seeded`, `normal`). `families.ts`: `familyOf`, which benchmarks are
   one benchmark. `efforts.ts`: `DEFAULTS`, each model's API
   default and highest effort, kept by hand from vendor docs; `pinEffort`,

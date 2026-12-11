@@ -11,8 +11,10 @@ import * as z from "zod";
 import { delegate, delegateCancel, delegateWait, listRemotes, loadRemotes } from "./a2a-client.ts";
 import { cachedValues, listAgents, readAgentCache } from "./agents.ts";
 import { hcMachines, hcTemplates } from "./hc.ts";
+import { pickForSpawn, pickHere, type Run } from "./levels.ts";
 import { remotesFile } from "./paths.ts";
 import { shepherdLines } from "./rules.ts";
+import { LEVELS, type LevelName } from "./tiers/select.ts";
 
 export { INSTRUCTIONS_MAX } from "./rules.ts";
 import { findConfigOption } from "./state.ts";
@@ -157,6 +159,30 @@ function spawnSchema(supervise: boolean) {
       .describe(
         "The agent's reasoning effort (thought level), one of the values listed for that agent; set after the model. Leave it out for the default. With agent only.",
       ),
+    level: z
+      .enum(LEVELS)
+      .optional()
+      .describe(
+        "Pick the model by how capable it must be, in place of model and effort (and of agent, unless you want that agent only): frontier is the best model that can be run here, whatever it costs; strong, standard and cheap are bars under it down to the weakest model still worth running as a coding agent, and among the models over the bar the cheaper are the likelier, so repeated spawns spread over the agents and plans here. weak is a model under that floor, for when a weak reader is the point. The result's picked says which agent, model and effort it was.",
+      ),
+    avoid: z
+      .array(z.string())
+      .optional()
+      .describe(
+        "With level: models to pick unlike, as picked.key or as an agent spells them (your own model, the one that wrote what is to be reviewed). Unlike means another lab's model, or one measured to behave differently. If only like models are left one is picked and warnings says so.",
+      ),
+    fast: z
+      .boolean()
+      .optional()
+      .describe(
+        "With level (not frontier): prefer the quicker of the models over the bar; price still counts.",
+      ),
+    resellers: z
+      .boolean()
+      .optional()
+      .describe(
+        "With level: also pick models an agent reaches through a reseller (openrouter/...), which are paid by the token. Default false: only the plans the agents here run on.",
+      ),
     show: z
       .boolean()
       .optional()
@@ -299,6 +325,7 @@ export async function buildGuide(
     "These tools run other coding agents as sub-agents, each in its own terminal.",
     "Workflow: spawn returns at once with the child's terminal; wait blocks until its turn ends, a permission is pending, it exits, or the timeout, and returns the reply; read gives the transcript; prompt sends a follow-up; kill ends it. list shows the swarm.",
     'With permissions "parent", wait returns pendingPermissions: answer each with answer_permission. show: true opens a Herdr tab for the child.',
+    "spawn with level in place of agent, model and effort picks them for you: frontier (the best model that can be run here, whatever it costs), strong, standard or cheap (at least that good; the cheaper models over the bar are the likelier, and the pick moves between the agents and plans here), or weak (under the floor of what is worth running as a coding agent). Say what the work needs, not which model: frontier for the hardest design and debugging, strong for most implementation, standard for routine edits and reviews of small changes, cheap for mechanical work. avoid takes models to pick unlike (a review is worth more from another lab's model than from the author's kin), and pick_models gives several unlike models at once. The result's picked names the agent, model and effort.",
     "spawn takes model and effort for a registry agent: the values each agent offered at its last start are listed with it below (none are listed for an agent that has not run here yet). set_config changes them on a running bridge, and without value shows what the agent offers and runs on. A template's command picks its own model, and an A2A remote exposes none.",
     `prompt, wait, read, cancel, kill, answer_permission, set_config, keys, answer_menu and command reach only your own swarm: the terminals you spawned${shepherd ? ", what was started under them and the members you adopted" : " and what was started under them"}. Any other terminal is refused; list still shows them all.`,
     "A terminal another supervisor drives is refused by prompt, cancel, answer_permission, keys, answer_menu and command, even one you spawned; read, wait and kill still work. Tell the user when that holds up your work.",
@@ -366,7 +393,35 @@ export function createServer(instructions: string, opts: ServerOptions = {}): Mc
         "Start an agent (under a herdr-swarm bridge) or an hc template in a new terminal under yours. Returns at once with the terminal; use wait to collect the result. Children end with your terminal unless outlive is true.",
       inputSchema: spawnSchema(supervise),
     },
-    tool(async (args) => {
+    tool(async ({ level, avoid, fast, resellers, ...given }) => {
+      let args = given;
+      let picked: (Run & { level: LevelName }) | undefined;
+      let warnings: string[] = [];
+      if (level !== undefined) {
+        if (given.model || given.effort || given.template)
+          throw new Error(
+            "level picks the model and the effort: leave out model, effort and template",
+          );
+        // What the agents offer is known for this machine only.
+        if (given.on) throw new Error("level picks among the agents on this machine: leave out on");
+        const pick = pickForSpawn({
+          level,
+          ...(avoid ? { avoid } : {}),
+          ...(fast ? { fast } : {}),
+          ...(resellers ? { resellers } : {}),
+          ...(given.agent ? { agent: given.agent } : {}),
+        });
+        picked = { ...pick.run, level: pick.level };
+        warnings = pick.warnings;
+        args = {
+          ...given,
+          agent: pick.run.agent,
+          model: pick.run.model,
+          ...(pick.run.effort ? { effort: pick.run.effort } : {}),
+        };
+      } else if (avoid || fast || resellers) {
+        throw new Error("avoid, fast and resellers go with level");
+      }
       const cwd = args.cwd ? path.resolve(process.cwd(), args.cwd) : undefined;
       // A shepherd in parent mode answers its children's permissions; a template's command sets its own.
       const permissions = args.permissions ?? (supervise && args.agent ? "parent" : undefined);
@@ -381,7 +436,45 @@ export function createServer(instructions: string, opts: ServerOptions = {}): Mc
         throw err;
       });
       own.add(child.terminal);
-      return child;
+      if (!picked) return child;
+      const all = [...(child.warnings ?? []), ...warnings];
+      return { ...child, picked, ...(all.length ? { warnings: all } : {}) };
+    }),
+  );
+
+  server.registerTool(
+    "pick_models",
+    {
+      title: "Pick models at a level",
+      description:
+        "Pick count models at a level without starting anything: for several reviewers that must differ, or to see what a level gives here before you spawn. Returns {level, picks, short, avoidIgnored, alikeRepeated}. Each pick has agent, model and effort, which you pass to spawn as they are (leave effort out when it is null: that agent has none), and key (the model's name in the benchmark table, for avoid), name, lab, ability (higher is better; the frontier is about 1.6 and the floor about 0.1), error (its standard error), cost (dollars of a task against the median model's; null when unknown) and measuredAt (the effort the benchmarks ran it at; unknown means they did not say, and effort is then the model's default). The picks differ from each other and from avoid by lab while such models last: short is how many fewer than count there are, alikeRepeated says two picks are alike, avoidIgnored that one is like a model to avoid. A pick is a draw, so two calls differ.",
+      inputSchema: z.object({
+        level: z
+          .enum(LEVELS)
+          .describe(
+            "frontier: the best that can be run here, cost ignored. strong, standard, cheap: at least that good, the cheaper likelier. weak: under the floor of what is worth running as a coding agent.",
+          ),
+        count: z.number().int().positive().max(8).optional().describe("How many (default 1)."),
+        avoid: z
+          .array(z.string())
+          .optional()
+          .describe(
+            "Models to pick unlike: a key from an earlier pick, or a model as an agent spells it.",
+          ),
+        fast: z
+          .boolean()
+          .optional()
+          .describe("Prefer the quicker models over the bar; not at frontier."),
+        resellers: z
+          .boolean()
+          .optional()
+          .describe("Also models reached through a reseller, paid by the token (default false)."),
+        agent: z.string().optional().describe("Only this agent's models."),
+      }),
+    },
+    tool(async (args) => {
+      const { runs, level, ...rest } = pickHere(args);
+      return { level, picks: runs, ...rest };
     }),
   );
 

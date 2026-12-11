@@ -1,0 +1,197 @@
+import { describe, expect, it } from "vitest";
+
+import type { AgentCache } from "../src/agents.ts";
+import {
+  effortFor,
+  offersOf,
+  pickRuns,
+  runnable,
+  tableModel,
+  type PickRequest,
+} from "../src/levels.ts";
+import type { TierEntry, TiersFile } from "../src/tiers/build.ts";
+import { seeded } from "../src/tiers/fit.ts";
+
+const entry = (
+  model: string,
+  lab: string,
+  effort: string,
+  ability: number,
+  cost: number | null = 1,
+): TierEntry => ({
+  model,
+  name: model,
+  lab,
+  effort,
+  ability,
+  error: 0.1,
+  cost,
+  successCost: null,
+  latency: null,
+  coding: null,
+  benchmarks: 30,
+  released: "2026-10-01",
+});
+
+const file: TiersFile = {
+  generated: "2026-12-11",
+  sources: [],
+  method: {
+    since: "2025-06-01",
+    bootstrap: 100,
+    floor: 0.4,
+    floorShare: 0.15,
+    step: 0.2,
+    maxError: 0.2,
+  },
+  entries: [
+    entry("claude-opus-5-5", "anthropic", "max", 1.6, 8),
+    entry("claude-opus-5-5", "anthropic", "unknown", 1.5, null),
+    entry("claude-opus-5-5", "anthropic", "low", 0.9, 0.5),
+    entry("gpt-6-1-sol", "openai", "unknown", 1.2, 2),
+    entry("glm-5-3", "zhipu", "unknown", 0.8, 0.2),
+    entry("kimi-k3-1-pro", "moonshot", "max", 1.0, 0.4),
+    entry("claude-4-1-opus", "anthropic", "unknown", 0.1, 1),
+  ],
+  similarity: { models: [], rows: [] },
+};
+
+const cache = (agent: string, models: Array<[string, string]>, efforts: string[]): AgentCache => ({
+  agent,
+  version: null,
+  at: 0,
+  config: [
+    {
+      id: "model",
+      name: "Model",
+      category: "model",
+      type: "select",
+      current: models[0]?.[0] ?? "",
+      options: models.map(([value, name]) => ({ value, name })),
+    },
+    ...(efforts.length
+      ? [
+          {
+            id: "effort",
+            name: "Effort",
+            category: "thought_level",
+            type: "select" as const,
+            current: efforts[0] ?? "",
+            options: efforts.map((value) => ({ value, name: value })),
+          },
+        ]
+      : []),
+  ],
+});
+
+const caches = [
+  cache(
+    "claude-acp",
+    [
+      ["default", "Default (recommended)"],
+      ["opus", "Opus 5.5"],
+    ],
+    ["default", "low", "medium", "high", "max"],
+  ),
+  cache("codex-acp", [["gpt-6.1-sol", "GPT-6.1 Sol"]], ["low", "medium", "high"]),
+  cache("kimi", [["kimi-code/k3.1-pro", "K3.1 Pro"]], ["low", "high"]),
+  cache(
+    "opencode",
+    [
+      ["zai-coding-plan/glm-5.3", "Z.AI/GLM 5.3"],
+      ["openrouter/anthropic/claude-opus-5.5", "OpenRouter/Claude Opus 5.5"],
+      ["openrouter/zhipu/glm-5.3:free", "OpenRouter/GLM 5.3 (free)"],
+    ],
+    [],
+  ),
+];
+
+describe("levels", () => {
+  const known = new Set(file.entries.map((e) => e.model));
+
+  it("finds the table's model under an agent's spelling of it", () => {
+    expect(tableModel({ value: "gpt-6.1-sol" }, known)).toBe("gpt-6-1-sol");
+    expect(tableModel({ value: "zai-coding-plan/glm-5.3" }, known)).toBe("glm-5-3");
+    expect(tableModel({ value: "openrouter/zhipu/glm-5.3:free" }, known)).toBe("glm-5-3");
+    // An alias is a word many keys end in: its name says which model it is.
+    expect(tableModel({ value: "opus", name: "Opus 5.5" }, known)).toBe("claude-opus-5-5");
+    expect(tableModel({ value: "opus" }, known)).toBeNull();
+    expect(tableModel({ value: "kimi-code/k3.1-pro", name: "K3.1 Pro" }, known)).toBe(
+      "kimi-k3-1-pro",
+    );
+    expect(tableModel({ value: "default", name: "Default (recommended)" }, known)).toBeNull();
+    // Two keys ending alike match neither.
+    expect(tableModel({ value: "pro-1" }, new Set(["a-pro-1", "b-pro-1"]))).toBeNull();
+  });
+
+  const offers = offersOf(file, caches);
+
+  it("lists what each agent offers that the table knows, and whether through a reseller", () => {
+    expect(offers.map((o) => [o.agent, o.value, o.model, o.direct])).toEqual([
+      ["claude-acp", "opus", "claude-opus-5-5", true],
+      ["codex-acp", "gpt-6.1-sol", "gpt-6-1-sol", true],
+      ["kimi", "kimi-code/k3.1-pro", "kimi-k3-1-pro", true],
+      ["opencode", "zai-coding-plan/glm-5.3", "glm-5-3", true],
+      ["opencode", "openrouter/anthropic/claude-opus-5.5", "claude-opus-5-5", false],
+    ]);
+  });
+
+  it("sets the effort an entry was measured at, and the API default for an unstated one", () => {
+    const [claude, codex, kimi, glm] = offers;
+    const at = (model: string, effort: string): TierEntry =>
+      file.entries.find((e) => e.model === model && e.effort === effort)!;
+    expect(effortFor(at("claude-opus-5-5", "max"), claude!)).toBe("max");
+    // Opus 5.5's API default is medium: not the highest, and never the agent's own `default`.
+    expect(effortFor(at("claude-opus-5-5", "unknown"), claude!)).toBe("medium");
+    expect(effortFor(at("gpt-6-1-sol", "unknown"), codex!)).toBe("medium");
+    // An effort the agent does not offer cannot be run by it.
+    expect(effortFor(at("kimi-k3-1-pro", "max"), kimi!)).toBeUndefined();
+    // No effort option: the provider's default, so only the unstated entry.
+    expect(effortFor(at("glm-5-3", "unknown"), glm!)).toBeNull();
+    expect(effortFor(at("claude-opus-5-5", "max"), offers[4]!)).toBeUndefined();
+    expect(effortFor(at("glm-5-3", "unknown"), claude!)).toBeUndefined();
+  });
+
+  it("picks at a level among the plans here, and a reseller's models only when asked", () => {
+    const random = seeded(3);
+    for (let i = 0; i < 20; i++) {
+      const { runs } = pickRuns(file, offers, { level: "frontier", random });
+      expect(runs[0]).toMatchObject({ agent: "claude-acp", model: "opus", effort: "max" });
+    }
+    const agents = new Set<string>();
+    for (let i = 0; i < 60; i++)
+      for (const run of pickRuns(file, offers, { level: "cheap", random }).runs)
+        agents.add(`${run.agent} ${run.model}`);
+    expect([...agents].sort()).toEqual([
+      "claude-acp opus",
+      "codex-acp gpt-6.1-sol",
+      "opencode zai-coding-plan/glm-5.3",
+    ]);
+    // Only the reseller's Opus is left for opencode: asked for, it is run with no effort to set.
+    const only: PickRequest = { level: "frontier", agents: ["opencode"], random };
+    expect(pickRuns(file, offers, only).runs[0]).toMatchObject({ key: "glm-5-3" });
+    expect(pickRuns(file, offers, { ...only, resellers: true }).runs[0]).toMatchObject({
+      model: "openrouter/anthropic/claude-opus-5.5",
+      effort: null,
+      measuredAt: "unknown",
+    });
+  });
+
+  it("picks unlike a model named as an agent spells it, and says when it runs short", () => {
+    const random = seeded(5);
+    const picked = pickRuns(file, offers, { level: "cheap", count: 5, avoid: ["opus"], random });
+    expect(picked.runs.map((r) => r.key).sort()).toEqual(["glm-5-3", "gpt-6-1-sol"]);
+    expect(picked.short).toBe(3);
+  });
+
+  it("lists what can be run here by level, the best first", () => {
+    const rows = runnable(file, offers).map((r) => `${r.level} ${r.agent} ${r.key}@${r.effort}`);
+    expect(rows).toEqual([
+      "frontier claude-acp claude-opus-5-5@max",
+      "frontier claude-acp claude-opus-5-5@medium",
+      "strong codex-acp gpt-6-1-sol@medium",
+      "standard claude-acp claude-opus-5-5@low",
+      "standard opencode glm-5-3@null",
+    ]);
+  });
+});

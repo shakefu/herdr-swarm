@@ -3,9 +3,9 @@
  * `data/tiers.json`, the table `select.ts` picks a model from.
  *
  *   node src/tiers/build.ts [--offline] [--cache DIR] [--out FILE] [--since YYYY-MM-DD]
- *                           [--bootstrap N] [--floor-share X]
+ *                           [--bootstrap N] [--floor-share X] [--strict]
  */
-import { mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { parseArgs } from "node:util";
 
@@ -400,6 +400,7 @@ async function main(): Promise<void> {
       since: { type: "string" },
       bootstrap: { type: "string", default: "100" },
       "floor-share": { type: "string", default: "0.15" },
+      strict: { type: "boolean" },
     },
   });
   const now = new Date();
@@ -422,6 +423,16 @@ async function main(): Promise<void> {
     throw new Error(
       `only ${built.entries.length} entries from ${JSON.stringify(loaded.files)}: a source changed shape`,
     );
+  // Unattended, a source that came up short must not quietly thin the table: the table stays.
+  if (values.strict && existsSync(values.out)) {
+    const before = (JSON.parse(readFileSync(values.out, "utf8")) as TiersFile).sources;
+    const short = before
+      .map((source, i) => ({ source, id: Object.keys(SOURCES)[i] ?? source.name }))
+      .filter(({ source, id }) => (loaded.files[id] ?? 0) < source.files)
+      .map(({ source, id }) => `${source.name} ${loaded.files[id] ?? 0} of ${source.files}`);
+    if (short.length)
+      throw new Error(`fewer files read than ${values.out} was built from: ${short.join(", ")}`);
+  }
   const head = {
     generated: now.toISOString().slice(0, 10),
     sources: Object.entries(SOURCES).map(([id, info]) => ({

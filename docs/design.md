@@ -2091,9 +2091,43 @@ at the pick.
   is two sets of benchmarks and not what the effort does. No public
   source states the effort of the rest; runs of our own would.
 
-Not built yet: the `spawn` option and the MCP tool that take a level and
-resolve it against the agent cache by `modelKey`; the weekly rebuild in
-CI; treating an agent that is out of tokens as not available.
+### A level as something to run (`src/levels.ts`)
+
+- The table is imported into the bundle. `HERDR_SWARM_TIERS` names a
+  file to read in its place, and is passed on to the MCP server.
+- What can be run is what the agent records list
+  (`~/.herdr/swarm/agents/<agent>.json`). `tableModel` finds the table's
+  key under an agent's spelling: the option's value and name without
+  their provider path, as a key, then as the end of exactly one key
+  (`opus`, named "Opus 5.5", is `claude-opus-5-5`; `kimi-code/k3.1-pro`
+  is `kimi-k3-1-pro`). Only a spelling with a version in it is matched by
+  its end: the value `opus` alone ends `claude-4-1-opus`.
+- A pick is `select` with `available` set to "some agent can run this
+  entry", so the levels count down from the best model the agents here
+  offer.
+- The effort is always set where the agent has an effort option. An
+  entry with a stated effort needs an agent that offers that value. An
+  entry with none (`unknown`) is run at the model's API default
+  (`DEFAULTS`), then `medium`, then `high`, whichever the agent offers
+  first; the owner's call, since the highest level costs several times
+  more for little. An agent with no effort option runs at its provider's
+  default and so can run only the unstated entry.
+- Of the agents that can run a pick, one at random: with the cost
+  weighting under `frontier`, that is what spreads spawns over the plans
+  here. Models reached through a reseller (`openrouter/` in the value)
+  are paid by the token and are picked only with `resellers`.
+- Callers: `spawn --level` and `models` in the CLI, `level`, `avoid`,
+  `fast` and `resellers` on the `spawn` tool, and `pick_models`, which
+  picks several and starts nothing. A level goes with no `model`,
+  `effort` or `template`, and not with `on`: the records are this
+  machine's.
+- `.github/workflows/tiers.yaml` rebuilds the table weekly with
+  `script/tiers --strict`, which fails rather than write a table from
+  fewer files of any source than the committed one was built from, and
+  opens a pull request.
+
+Not built yet: treating an agent that is out of tokens as not available;
+a level for a spawn on another machine; the spawn dialog.
 
 ## Decisions
 

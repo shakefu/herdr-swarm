@@ -17,12 +17,22 @@ import { nodeRunner } from "./gsd/io.ts";
 import { makeBackend } from "./gsd/triage.ts";
 import { runMcp } from "./mcp.ts";
 import { isOp, OPS_USAGE, runOp } from "./ops.ts";
+import {
+  formatRunnable,
+  formatRuns,
+  loadTiers,
+  localOffers,
+  pickForSpawn,
+  pickHere,
+  runnable,
+  type LevelArgs,
+} from "./levels.ts";
 import { requireFolder, runSpawn, shepherdFlags } from "./spawn.ts";
 import { formatSwarm, listSwarm } from "./swarm.ts";
 import { runTunnel } from "./tunnel.ts";
 import { ensureNodeOnPath } from "./paths.ts";
 import { VERSION } from "./version.ts";
-import { errorMessage } from "./util.ts";
+import { errorMessage, positiveNumber } from "./util.ts";
 
 const USAGE = `herdr-swarm ${VERSION}
 
@@ -33,6 +43,8 @@ usage:
   herdr-swarm triage-eval --triage SPEC [--cases DIR] [--json]        (score a backend on the labelled cases)
   herdr-swarm ctl <terminal|port> <method> [json-params] [--wait] [--token T]
   herdr-swarm spawn <agent> [--template NAME] [--task TEXT] [--cwd DIR] [--permissions MODE] [--space ID] [--tab ID] [--on MACHINE] [--name NAME] [--model VALUE] [--effort VALUE] [--shepherd [--gsd [--golden [--triage SPEC]]]]
+  herdr-swarm spawn [<agent>] --level LEVEL [--avoid MODEL,...] [--fast] [--resellers] ...   (the model picked by level: frontier|strong|standard|cheap|weak)
+  herdr-swarm models [--level LEVEL [--count N] [--avoid MODEL,...] [--fast]] [--agent NAME] [--resellers] [--json]   (what can be run here by level, or picks at one)
   herdr-swarm ls [--json] [--all]
   herdr-swarm prompt|wait|read|cancel|kill|answer|keys|answer-menu|command <terminal> ... [--json]  (prompt --help)
   herdr-swarm config <terminal> [<id|model|effort> <value>] [--json]            (model, effort, mode of a bridge)
@@ -49,6 +61,23 @@ const SHEPHERD_OPTIONS = {
   golden: { type: "boolean" },
   triage: { type: "string" },
 } as const;
+
+/** `--avoid a,b`, `--fast` and `--resellers` as a pick takes them. */
+function levelFlags(values: {
+  avoid?: string | undefined;
+  fast?: boolean | undefined;
+  resellers?: boolean | undefined;
+}): Pick<LevelArgs, "avoid" | "fast" | "resellers"> {
+  const avoid = (values.avoid ?? "")
+    .split(",")
+    .map((name) => name.trim())
+    .filter(Boolean);
+  return {
+    ...(avoid.length ? { avoid } : {}),
+    ...(values.fast ? { fast: true } : {}),
+    ...(values.resellers ? { resellers: true } : {}),
+  };
+}
 
 function permissions(value: string | undefined): Permissions {
   if (value === undefined || value === "bypass") return "bypass";
@@ -176,6 +205,53 @@ async function main(argv: string[]): Promise<number> {
       if (text) process.stdout.write(`${text}\n`);
       return 0;
     }
+    case "models": {
+      const { values } = parseArgs({
+        args: rest,
+        options: {
+          level: { type: "string" },
+          count: { type: "string" },
+          avoid: { type: "string" },
+          fast: { type: "boolean" },
+          resellers: { type: "boolean" },
+          agent: { type: "string" },
+          json: { type: "boolean" },
+        },
+      });
+      if (values.level === undefined) {
+        if (values.count || values.avoid || values.fast)
+          throw new Error("--count, --avoid and --fast go with --level");
+        const file = loadTiers();
+        const rows = runnable(file, localOffers(file), values.resellers === true).filter(
+          (row) => !values.agent || row.agent === values.agent,
+        );
+        process.stdout.write(
+          values.json ? `${JSON.stringify(rows, null, 2)}\n` : `${formatRunnable(rows)}\n`,
+        );
+        return 0;
+      }
+      const picked = pickHere({
+        level: values.level,
+        ...(values.count !== undefined
+          ? { count: Math.floor(positiveNumber("--count", values.count, 1)) }
+          : {}),
+        ...levelFlags(values),
+        ...(values.agent ? { agent: values.agent } : {}),
+      });
+      const { runs, level, ...flags } = picked;
+      process.stdout.write(
+        values.json
+          ? `${JSON.stringify({ level, picks: runs, ...flags }, null, 2)}\n`
+          : `${formatRuns(runs)}\n`,
+      );
+      if (!values.json && flags.short)
+        process.stderr.write(`${flags.short} fewer than asked: no more models at ${level} here\n`);
+      if (!values.json && flags.alikeRepeated)
+        process.stderr.write("the unlike models ran out: two of these are alike\n");
+      if (!values.json && flags.avoidIgnored)
+        process.stderr.write("only models like one to avoid were left\n");
+      return runs.length ? 0 : 1;
+    }
     case "spawn": {
       const { values, positionals } = parseArgs({
         args: rest,
@@ -191,11 +267,39 @@ async function main(argv: string[]): Promise<number> {
           model: { type: "string" },
           effort: { type: "string" },
           template: { type: "string" },
+          level: { type: "string" },
+          avoid: { type: "string" },
+          fast: { type: "boolean" },
+          resellers: { type: "boolean" },
           ...SHEPHERD_OPTIONS,
         },
       });
-      const agent = positionals[0];
-      if (!agent || positionals.length > 1) throw new Error("spawn takes exactly one agent name");
+      if (positionals.length > 1) throw new Error("spawn takes exactly one agent name");
+      let agent = positionals[0];
+      if (values.level !== undefined) {
+        if (values.model || values.effort || values.template !== undefined)
+          throw new Error(
+            "--level picks the model and the effort: leave out --model, --effort and --template",
+          );
+        // What the agents offer is known for this machine only.
+        if (values.on)
+          throw new Error("--level picks among the agents on this machine: leave out --on");
+        const pick = pickForSpawn({
+          level: values.level,
+          ...levelFlags(values),
+          ...(agent ? { agent } : {}),
+        });
+        for (const warning of pick.warnings) process.stderr.write(`warning: ${warning}\n`);
+        process.stderr.write(
+          `picked at ${pick.level}: ${pick.run.agent} ${pick.run.model}${pick.run.effort ? ` ${pick.run.effort}` : ""}\n`,
+        );
+        agent = pick.run.agent;
+        values.model = pick.run.model;
+        if (pick.run.effort) values.effort = pick.run.effort;
+      } else if (values.avoid || values.fast || values.resellers) {
+        throw new Error("--avoid, --fast and --resellers go with --level");
+      }
+      if (!agent) throw new Error("spawn takes an agent name, or --level");
       const template = values.template;
       if (template === "") throw new Error("--template needs a name");
       // With a template, the shepherd flags are checked once merged with its own.
