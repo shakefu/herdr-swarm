@@ -11,6 +11,7 @@ import {
   type ClientConnection,
   type ContentBlock,
   type InitializeResponse,
+  type NewSessionResponse,
   type McpServerStdio,
   type PermissionOption,
   type RequestPermissionOutcome,
@@ -34,6 +35,7 @@ import { RingBuffer } from "./ring.ts";
 import { ERR, RpcError, RpcServer } from "./rpc-server.ts";
 import { ORIGIN_LABEL, originName } from "./membership.ts";
 import { shepherdRules } from "./rules.ts";
+import { assertSessionNotLive, lockSession } from "./sessions.ts";
 import {
   AdoptRefused,
   formatEventPrompt,
@@ -46,6 +48,8 @@ import {
   type SwarmEvent,
 } from "./shepherd.ts";
 import {
+  AGENT_TURN_LINE,
+  blockText,
   findConfigOption,
   isSessionModels,
   resolveSessionModel,
@@ -53,6 +57,7 @@ import {
   StateStore,
   type ConfigOption,
   type PermissionRequest,
+  type SessionLoaded,
   type ShepherdEvent,
   type TurnSource,
 } from "./state.ts";
@@ -67,6 +72,8 @@ export interface RunOptions {
   cwd: string;
   permissions: Permissions;
   task?: string;
+  resume?: string;
+  additionalDirectories?: string[];
   mode?: string;
   /** A value of the agent's `model` option, set before the first turn. */
   model?: string;
@@ -175,6 +182,16 @@ const GOLDEN_TIMEOUT_MS = 180_000;
 /** What a shepherd reports after `shepherd.stop`, until its next turn starts. */
 const STOPPED: Status = { state: "idle", msg: "stopped" };
 const STDERR_CAP = 64 * 1024;
+/**
+ * How long a turn the agent runs by itself (`source: "agent"`) may be quiet, with no tool
+ * call or permission request of its own open, before the bridge ends it. An agent that ends
+ * one with a `usage_update` that carries `cost`, as Claude's adapter does, ends it sooner.
+ */
+const AGENT_TURN_QUIET_MS = 30_000;
+/** Trailing chunks still buffered in the pipe after cancelling an agent turn are drained, not made a new turn. */
+const AGENT_TURN_DRAIN_MS = 500;
+/** The ACP statuses of a tool call still at work; one with no status is pending. */
+const OPEN_TOOL_STATUS = new Set(["pending", "in_progress"]);
 
 /** One `herdr-swarm run` process: an ACP client for one agent plus the control socket. */
 export class Bridge {
@@ -194,6 +211,11 @@ export class Bridge {
   private conn: ClientConnection | null = null;
   private sessionId: string | null = null;
   private supportsClose = false;
+  private replaying = false;
+  private replayUser = false;
+  private replayStore: StateStore | null = null;
+  private postLoadUpdates: Array<{ update: SessionUpdate; sessionId: string }> | null = null;
+  private releaseResumeLock: (() => void) | undefined;
   private port = 0;
 
   private queue: QueuedTurn[] = [];
@@ -221,6 +243,18 @@ export class Bridge {
   private readonly md = new MarkdownStream(() => (process.stdout.columns || 80) - 1);
   /** `pretty`: the prompt mark is the last thing on the screen. */
   private promptShown = false;
+  /** Ends a turn the agent runs by itself once it has been quiet (`armAgentTurnEnd`). */
+  private agentTurnTimer: NodeJS.Timeout | null = null;
+  /** `AGENT_TURN_QUIET_MS`, which tests shorten with `HERDR_SWARM_AGENT_QUIET_MS`. */
+  private readonly agentTurnQuietMs =
+    Number(process.env.HERDR_SWARM_AGENT_QUIET_MS) > 0
+      ? Number(process.env.HERDR_SWARM_AGENT_QUIET_MS)
+      : AGENT_TURN_QUIET_MS;
+  /** A turn the agent runs by itself has printed none of its text yet. */
+  private agentTurnFresh = false;
+  /** Suppresses trailing pipe updates right after an agent-owned turn is cancelled. */
+  private agentTurnDraining = false;
+  private agentTurnDrainTimer: NodeJS.Timeout | null = null;
   /** stdin is a terminal in raw mode: the bridge echoes input itself, and gives the mode back at exit. */
   private rawInput = false;
 
@@ -327,7 +361,14 @@ export class Bridge {
     // session must not be reported idle or pumped on the way out.
     if (this.closing) return;
     this.startWatcher();
-    this.report({ state: "idle" });
+    if (this.opts.resume) {
+      // Replay is a completed historical snapshot, not an active prompt.
+      this.server.broadcast("session.loaded", { state: this.snapshot() } satisfies SessionLoaded);
+      const trailing = this.postLoadUpdates ?? [];
+      this.postLoadUpdates = null;
+      for (const item of trailing) this.onUpdate(item.update, item.sessionId);
+    }
+    if (!this.running) this.report({ state: "idle" });
     this.pump();
   }
 
@@ -384,7 +425,7 @@ export class Bridge {
     });
     this.supportsClose = Boolean(init.agentCapabilities?.sessionCapabilities?.close);
 
-    const session = await conn.agent.request(methods.agent.session.new, {
+    const sessionParams = {
       cwd: this.opts.cwd,
       mcpServers: this.swarmToolsEnabled()
         ? [
@@ -399,29 +440,75 @@ export class Bridge {
             ),
           ]
         : [],
-    });
+    };
+    let session: NewSessionResponse | import("@agentclientprotocol/sdk").LoadSessionResponse;
+    let sessionId: string;
+    let replayed: StateStore | null = null;
+    if (this.opts.resume) {
+      if (!init.agentCapabilities?.loadSession)
+        throw new Error(
+          `${this.app} does not advertise ACP session/load; cannot resume with history`,
+        );
+      if (
+        this.opts.additionalDirectories?.length &&
+        !init.agentCapabilities.sessionCapabilities?.additionalDirectories
+      )
+        throw new Error("The agent cannot restore the session's additional directories");
+      replayed = new StateStore();
+      this.replayStore = replayed;
+      this.replayUser = false;
+      this.replaying = true;
+      try {
+        session =
+          (await withTimeout(
+            conn.agent.request(methods.agent.session.load, {
+              ...sessionParams,
+              sessionId: this.opts.resume,
+              ...(this.opts.additionalDirectories?.length
+                ? { additionalDirectories: this.opts.additionalDirectories }
+                : {}),
+            }),
+            120_000,
+          )) ?? {};
+        this.postLoadUpdates = [];
+      } finally {
+        this.replaying = false;
+        this.replayStore = null;
+      }
+      if (replayed.state.config.length) this.store.state.config = replayed.state.config;
+      if (replayed.state.modes.available.length || replayed.state.modes.current) {
+        this.store.state.modes = replayed.state.modes;
+      }
+      sessionId = this.opts.resume;
+    } else {
+      session = await conn.agent.request(methods.agent.session.new, sessionParams);
+      sessionId = (session as NewSessionResponse).sessionId;
+    }
     if (session.modes) {
       this.store.state.modes = {
         available: session.modes.availableModes,
         current: session.modes.currentModeId,
       };
     }
-    this.store.setConfig(session.configOptions);
+    if (session.configOptions != null || !this.opts.resume)
+      this.store.setConfig(session.configOptions);
     // Some agents list their models as ACP session models instead of a config option (Hermes).
     const models = (session as { models?: unknown }).models;
     if (isSessionModels(models)) this.store.setSessionModels(models);
-    try {
-      // What this agent offers, for callers that choose before a session exists.
-      writeAgentCache(this.app, init.agentInfo?.version ?? null, this.store.state.config);
-    } catch {
-      /* the record is a convenience: the session does not depend on it */
+    if (!this.opts.resume || this.store.state.config.length > 0) {
+      try {
+        // What this agent offers, for callers that choose before a session exists.
+        writeAgentCache(this.app, init.agentInfo?.version ?? null, this.store.state.config);
+      } catch {
+        /* the record is a convenience: the session does not depend on it */
+      }
     }
-    await this.label({ "herdr.swarm.session": session.sessionId });
+    await this.label({ "herdr.swarm.session": sessionId });
 
     // The model first: the efforts an agent offers can depend on it.
-    await this.startOption(session.sessionId, "model", this.opts.model);
+    await this.startOption(sessionId, "model", this.opts.model);
     this.noteEfforts();
-    await this.startOption(session.sessionId, "effort", this.opts.effort);
+    await this.startOption(sessionId, "effort", this.opts.effort);
 
     const wanted =
       this.opts.mode ?? (this.opts.permissions === "bypass" ? this.entry.bypassMode : undefined);
@@ -430,7 +517,7 @@ export class Bridge {
       if (listed || this.opts.mode) {
         try {
           await conn.agent.request(methods.agent.session.setMode, {
-            sessionId: session.sessionId,
+            sessionId,
             modeId: wanted,
           });
           this.store.setMode(wanted);
@@ -439,9 +526,20 @@ export class Bridge {
         }
       }
     }
+    if (replayed) {
+      this.store.state.turn = replayed.state.turn;
+      this.store.state.transcript = replayed.state.transcript;
+      this.store.state.toolCalls = replayed.state.toolCalls;
+      this.store.state.plan = replayed.state.plan;
+      if (replayed.state.commands.length) this.store.state.commands = replayed.state.commands;
+      this.answered = true;
+      this.nextTurn = this.store.state.turn + 1;
+      // Tasks and PTY input queued before loading finished belong after the replay.
+      for (const queued of this.queue) queued.turn = this.nextTurn++;
+    }
     // Publish the session only now, so a `hello` never sees it before its mode is set.
-    this.sessionId = session.sessionId;
-    this.store.state.sessionId = session.sessionId;
+    this.sessionId = sessionId;
+    this.store.state.sessionId = sessionId;
   }
 
   /**
@@ -523,6 +621,47 @@ export class Bridge {
   }
 
   private onUpdate(update: SessionUpdate, sessionId: string): void {
+    if (this.replaying) {
+      const target = this.replayStore ?? this.store;
+      if (sessionId !== this.opts.resume) return;
+      if (update.sessionUpdate === "user_message_chunk") {
+        if (!this.replayUser) target.state.turn++;
+        this.replayUser = true;
+      } else if (
+        ["agent_message_chunk", "agent_thought_chunk", "tool_call", "tool_call_update"].includes(
+          update.sessionUpdate,
+        )
+      ) {
+        if (target.state.turn === 0) target.state.turn = 1;
+        this.replayUser = false;
+      }
+      target.apply(update, target.state.turn);
+      return;
+    }
+    if (this.postLoadUpdates !== null) {
+      if (sessionId === this.opts.resume) this.postLoadUpdates.push({ update, sessionId });
+      return;
+    }
+    if (this.agentTurnDraining && !this.running) {
+      if (update.sessionUpdate === "usage_update" && update.cost) {
+        this.clearAgentTurnDrain();
+      } else if (this.startsWork(update) || update.sessionUpdate === "tool_call_update") {
+        this.armAgentTurnDrain();
+        return;
+      }
+    }
+    // The agent at work with no turn running: Claude Code goes on by itself when a background
+    // task it started ends, and its adapter streams that outside any prompt. It is a turn of
+    // the agent's own, so the status, the transcript and a shepherd's events show it.
+    if (
+      !this.running &&
+      !this.closing &&
+      this.stopping === 0 &&
+      this.sessionId &&
+      this.startsWork(update)
+    ) {
+      this.beginAgentTurn();
+    }
     const turn = this.running?.turn ?? this.store.state.turn;
     if (
       this.running &&
@@ -541,15 +680,104 @@ export class Bridge {
       this.server.broadcast("config", { config: this.store.state.config });
       this.noteEfforts();
     }
-    if (printed === null) return;
-    if (update.sessionUpdate === "agent_message_chunk") this.say(printed);
-    else this.line(printed, STYLE.dim);
+    if (printed !== null) {
+      if (update.sessionUpdate === "agent_message_chunk") {
+        // The first text of a turn of its own starts a line: a space that would join it to
+        // text before it goes.
+        const fresh = this.running?.source === "agent" && this.agentTurnFresh;
+        this.agentTurnFresh &&= !fresh;
+        this.say(fresh ? printed.trimStart() : printed);
+      } else this.line(printed, STYLE.dim);
+    }
+    if (this.running?.source !== "agent") return;
+    // Claude's adapter ends a model cycle, its own ones too, with the usage that has a cost.
+    if (
+      update.sessionUpdate === "usage_update" &&
+      update.cost &&
+      !this.agentTurnBusy(this.running.turn)
+    ) {
+      this.endAgentTurn("end_turn");
+    } else this.armAgentTurnEnd();
+  }
+
+  /**
+   * An update that says the agent is at work: text, thought, a plan, or a tool call not seen
+   * before. Not the updates that come between turns: usage, commands, modes, config, session
+   * info, or a tool call of an earlier turn finishing in the background.
+   */
+  private startsWork(update: SessionUpdate): boolean {
+    switch (update.sessionUpdate) {
+      case "agent_message_chunk":
+      case "agent_thought_chunk":
+        return blockText(update.content) !== "";
+      case "plan":
+        return true;
+      case "tool_call":
+        return !(update.toolCallId in this.store.state.toolCalls);
+      default:
+        return false;
+    }
+  }
+
+  private agentTurnBusy(turn: number): boolean {
+    return (
+      this.pending.size > 0 ||
+      Object.values(this.store.state.toolCalls).some(
+        (c) => c.turn === turn && OPEN_TOOL_STATUS.has(c.status ?? "pending"),
+      )
+    );
+  }
+
+  private armAgentTurnDrain(): void {
+    this.agentTurnDraining = true;
+    if (this.agentTurnDrainTimer) clearTimeout(this.agentTurnDrainTimer);
+    this.agentTurnDrainTimer = setTimeout(() => {
+      this.agentTurnDrainTimer = null;
+      this.agentTurnDraining = false;
+    }, AGENT_TURN_DRAIN_MS);
+    this.agentTurnDrainTimer.unref();
+  }
+
+  private clearAgentTurnDrain(): void {
+    this.agentTurnDraining = false;
+    if (this.agentTurnDrainTimer) clearTimeout(this.agentTurnDrainTimer);
+    this.agentTurnDrainTimer = null;
+  }
+
+  /** A turn of the agent's own begins, with no prompt: `source: "agent"`. */
+  private beginAgentTurn(): void {
+    this.agentTurnFresh = true;
+    this.beginTurn({ turn: this.nextTurn++, text: "", blocks: [], source: "agent" });
+    this.armAgentTurnEnd();
+  }
+
+  /** (Re)start the wait for a turn of the agent's own to fall quiet. */
+  private armAgentTurnEnd(): void {
+    if (this.agentTurnTimer) clearTimeout(this.agentTurnTimer);
+    this.agentTurnTimer = setTimeout(() => {
+      this.agentTurnTimer = null;
+      const running = this.running;
+      if (running?.source !== "agent" || this.closing) return;
+      // Still at work while a tool call of its own runs or it waits on a permission.
+      if (this.agentTurnBusy(running.turn)) this.armAgentTurnEnd();
+      else this.endAgentTurn("end_turn");
+    }, this.agentTurnQuietMs);
+    this.agentTurnTimer.unref();
+  }
+
+  private endAgentTurn(stopReason: string, failure: string | null = null): void {
+    const running = this.running;
+    if (running?.source !== "agent") return;
+    if (this.agentTurnTimer) clearTimeout(this.agentTurnTimer);
+    this.agentTurnTimer = null;
+    this.endTurn(running, stopReason, failure);
   }
 
   private async onPermission(
     params: RequestPermissionRequest,
     signal: AbortSignal,
   ): Promise<{ outcome: RequestPermissionOutcome }> {
+    if (this.replaying) return { outcome: { outcome: "cancelled" } };
     if (this.opts.permissions === "bypass") {
       const option = pickBypassOption(params.options);
       if (!option) return { outcome: { outcome: "cancelled" } };
@@ -671,23 +899,7 @@ export class Bridge {
   }
 
   private async runTurn(turn: QueuedTurn): Promise<void> {
-    this.running = turn;
-    this.turnWorked = false;
-    this.store.state.turn = turn.turn;
-    this.store.state.running = true;
-    this.store.state.error = null;
-    this.waiting = false;
-    this.stopped = false;
-    this.store.addUserTurn(turn.turn, turn.text, turn.source);
-    if (turn.source !== "stdin") this.line(`> ${turn.text}`, STYLE.dim);
-    else this.typed();
-    this.report({ state: "working" });
-    this.server.broadcast("turn.start", {
-      turn: turn.turn,
-      text: turn.text,
-      source: turn.source,
-    });
-
+    this.beginTurn(turn);
     let stopReason: string;
     let failure: string | null = null;
     try {
@@ -703,13 +915,39 @@ export class Bridge {
       const data = (err as { data?: unknown } | null)?.data;
       failure = `${errorMessage(err)}${data === undefined ? "" : ` ${typeof data === "string" ? data : JSON.stringify(data)}`}`;
     }
+    this.endTurn(turn, stopReason, failure);
+  }
+
+  /** A turn starts: a prompt's, or one the agent runs by itself (`source: "agent"`). */
+  private beginTurn(turn: QueuedTurn): void {
+    if (turn.source !== "agent") this.clearAgentTurnDrain();
+    this.running = turn;
+    this.turnWorked = false;
+    this.store.state.turn = turn.turn;
+    this.store.state.running = true;
+    this.store.state.error = null;
+    this.waiting = false;
+    this.stopped = false;
+    this.store.addUserTurn(turn.turn, turn.text, turn.source);
+    if (turn.source === "agent") this.line(AGENT_TURN_LINE, STYLE.dim);
+    else if (turn.source !== "stdin") this.line(`> ${turn.text}`, STYLE.dim);
+    else this.typed();
+    this.report({ state: "working" });
+    this.server.broadcast("turn.start", {
+      turn: turn.turn,
+      text: turn.text,
+      source: turn.source,
+    });
+  }
+
+  private endTurn(turn: QueuedTurn, stopReason: string, failure: string | null = null): void {
     // A first turn that ends well with nothing in it is an agent that could not work (a dead
     // key ends a turn this way), and "done" would hide it from whoever waits on this terminal.
     const produced = this.store.state.transcript.some(
       (entry) => entry.turn === turn.turn && entry.role !== "user",
     );
     if (produced) this.answered = true;
-    else if (stopReason === "end_turn" && !this.answered) {
+    else if (stopReason === "end_turn" && !this.answered && turn.source !== "agent") {
       stopReason = "error";
       this.store.state.error =
         "the agent ended its first turn with no reply and no tool call: check that it is signed in and its key is valid";
@@ -792,6 +1030,11 @@ export class Bridge {
     }
     if (this.running && this.conn && this.sessionId) {
       await this.conn.agent.notify(methods.agent.session.cancel, { sessionId: this.sessionId });
+    }
+    // A turn of the agent's own has no prompt whose answer would end it; drain any chunks already in flight.
+    if (this.running?.source === "agent") {
+      this.armAgentTurnDrain();
+      this.endAgentTurn("cancelled");
     }
     this.cancelPending();
   }
@@ -1001,13 +1244,17 @@ export class Bridge {
    * bridge (a shell that ran it) is no shepherd any more.
    */
   private async leave(): Promise<void> {
-    if (!this.shepherd) return;
+    const clear: Record<string, string> = {};
+    if (this.sessionId) clear["herdr.swarm.session"] = "";
+    if (this.shepherd) {
+      clear[ROLE_LABEL] = "";
+      clear[ORIGIN_LABEL] = "";
+    }
     const watcher = this.watcher;
     // Both take their list of members now, so the release does not hide them from the interrupt.
     await Promise.allSettled([
-      watcher?.interruptAll("adopted"),
-      watcher?.releaseAll(true),
-      this.label({ [ROLE_LABEL]: "", [ORIGIN_LABEL]: "" }),
+      ...(this.shepherd ? [watcher?.interruptAll("adopted"), watcher?.releaseAll(true)] : []),
+      ...(Object.keys(clear).length ? [this.label(clear)] : []),
     ]);
   }
 
@@ -1361,7 +1608,9 @@ export class Bridge {
     if (this.closing) return;
     this.beginClose();
     this.store.state.error = reason;
+    this.clearAgentTurnDrain();
     this.cancelPending();
+    this.endAgentTurn("error", reason);
     this.conn?.close(new Error(reason));
     await settle(() => this.running === null, 500);
     this.report({ state: "error", msg: reason });
@@ -1456,14 +1705,35 @@ export class Bridge {
     this.raw(oscClear());
     await this.server.close();
     this.removeToken();
+    this.releaseResumeLock?.();
     await flushStdout();
     process.exit(code);
+  }
+
+  setResumeLockRelease(release: (() => void) | undefined): void {
+    this.releaseResumeLock = release;
   }
 }
 
 export async function runBridge(opts: RunOptions): Promise<void> {
-  const bridge = new Bridge(opts);
-  await bridge.run();
+  const release = opts.resume ? lockSession(opts.agent, opts.resume) : undefined;
+  const onPreflightSignal = (sig: NodeJS.Signals): void => {
+    release?.();
+    process.exit(sig === "SIGINT" ? 130 : 143);
+  };
+  const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
+  if (release) for (const sig of signals) process.on(sig, onPreflightSignal);
+  try {
+    if (opts.resume) await assertSessionNotLive(opts.resume);
+    const bridge = new Bridge(opts);
+    bridge.setResumeLockRelease(release);
+    if (release) for (const sig of signals) process.off(sig, onPreflightSignal);
+    await bridge.run();
+  } catch (error) {
+    if (release) for (const sig of signals) process.off(sig, onPreflightSignal);
+    release?.();
+    throw error;
+  }
   await new Promise<never>(() => {
     /* the bridge exits through process.exit */
   });

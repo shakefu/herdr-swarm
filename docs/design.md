@@ -172,8 +172,7 @@ those two meta tools unless a server lists them in `alwaysDirectTools`,
 which the bridge does not set. Its `mode` option holds `build` and
 `plan`, neither a bypass, so the entry has no `bypassMode`; a tool call
 gets the MCP SDK's 60 s (its per-server `timeout` and
-`experimental.mcp_timeout` are unset by default), so `mcpToolTimeout` is
-60. After each completed tool call it re-sends the call's `tool_call`
+`experimental.mcp_timeout` are unset by default), so `mcpToolTimeout` is 60. After each completed tool call it re-sends the call's `tool_call`
 and completed update; the bridge takes a `tool_call` for an id it knows
 as that same call, with no second transcript entry or PTY line.
 
@@ -320,6 +319,7 @@ exposes no body (`hc templates` lists name, description and command), so
 the swarm checks that hc lists the template without an error, then reads
 the file itself. Only a bridge template (`herdr-swarm run <agent> ...`)
 qualifies. Its bridge flags merge under `spawn`'s:
+
 - A value flag given to `spawn` wins: `--permissions`, `--model`,
   `--effort`, `--triage`.
 - The template's `--shepherd`, `--gsd` and `--golden` stay on. `spawn` can
@@ -529,7 +529,7 @@ outside it. The "daemon proxies their ports" idea is dropped.
 - A bridge on another machine is controlled where its socket is: the
   library runs `hc exec --on <m> --json --timeout <s> -- herdr-swarm
 <op> <tX> --json` with `op` one of the CLI commands `prompt`, `wait`,
-  `read` (`--agent` for the last turn's agent text), `cancel`, `kill`,
+  `read` (`--agent` for the last ended turn's agent text), `cancel`, `kill`,
   `answer` (the swarm library printed as JSON; these also work locally).
   `wait` runs in slices under hc's 600-s exec cap (590 s each;
   `HERDR_SWARM_WAIT_CHUNK_SECONDS` shortens them for tests) until the
@@ -1416,12 +1416,12 @@ plain `--shepherd` or `--gsd` does, with the never-auto gates kept.
 What it does, for a TUI member of this machine in a GSD project
 (`src/gsd/golden.ts`, `Golden.next`):
 
-| The rules say | Golden mode |
-|---|---|
-| advance (a `done`) | `/clear` (before every command, D13), wait for `idle`, then the command, both through `sendCommand` |
-| a question menu (a `blocked` with kind `question`) | `answerMenu`: the recommended option, every discussion area, GSD's "move on" flow options, Submit |
-| a prose question at turn end offering a "(Recommended)" option | `Go with the recommended option.` as a message, only into an empty input box |
-| hold, inbox, triage, a gate, a cap | nothing: the event reaches the agent as with `--gsd` |
+| The rules say                                                  | Golden mode                                                                                         |
+| -------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| advance (a `done`)                                             | `/clear` (before every command, D13), wait for `idle`, then the command, both through `sendCommand` |
+| a question menu (a `blocked` with kind `question`)             | `answerMenu`: the recommended option, every discussion area, GSD's "move on" flow options, Submit   |
+| a prose question at turn end offering a "(Recommended)" option | `Go with the recommended option.` as a message, only into an empty input box                        |
+| hold, inbox, triage, a gate, a cap                             | nothing: the event reaches the agent as with `--gsd`                                                |
 
 What it did goes on the suggestion as `handled` and from there on the
 event (`SwarmEvent.handled`). Such an event is a note: the bridge keeps
@@ -1533,6 +1533,7 @@ socket closed, and nothing is typed. The scrub is a list of patterns,
 best effort; the README says what leaves the machine.
 
 The backends are named by a spec, backend-neutral (D5):
+
 - `fm:ondevice` and `fm:pcc`: Shepherd.app's Foundation Models service on
   its Unix socket, `~/.local/state/shepherd/fm.sock` (shepherd DESIGN
   §7i): one JSON line `{model, prompt}` in, one `{ok, verdict}` out.
@@ -1542,10 +1543,10 @@ The backends are named by a spec, backend-neutral (D5):
   verdict (a local model, Hermes, a test double). The argv is split on
   spaces, with no quoting; a wrapper script carries anything more.
 - `a>b`: try `a`, then `b` when `a` fails (D7, D9).
-A bad spec fails at start. Not ported: D10's second-model confirmation of
-`routine_continue`, which only gated shepherd's auto-reply to triaged
-questions; nothing here replies on a class. Hermes and the local HTTP
-backends are `cmd:` programs here rather than built in.
+  A bad spec fails at start. Not ported: D10's second-model confirmation of
+  `routine_continue`, which only gated shepherd's auto-reply to triaged
+  questions; nothing here replies on a class. Hermes and the local HTTP
+  backends are `cmd:` programs here rather than built in.
 
 The S2 re-check (#41, shakefu's option (a)). A member the sibling guard
 holds is asked again on its own: at the sibling's quiet time
@@ -1655,29 +1656,29 @@ reasons survive the daemon. Each row is the decision as shepherd made it,
 then where it stands in herdr-swarm. Owner rulings are marked; the rest
 were the agents' calls.
 
-| ID | Shepherd's decision | In herdr-swarm |
-|---|---|---|
-| D1 | Opt-in one terminal at a time, through the label `shepherd=auto`; no space-wide or global default (owner). | Superseded by membership: a shepherd's children and the terminals it adopts (`herdr.swarm.shepherd`), each by an explicit act. `shepherd=auto` stays the Python daemon's claim, refused here ("One supervisor per terminal"), until step 4 retires it. |
-| D2 | GSD Core: clear context when `current_phase` changes; plans in one phase keep it (owner). | Ported: `wantsClear` (`src/gsd/next.ts`). Under `--golden`, D13 clears before every command instead. |
-| D3 | GSD Path: no clear by default; the §7a experiment decides (owner). | Ported: the `shepherd.path_clear` label arms A (never, the default), B (phase change), C (always). |
-| D4, D4a | Triage by Hermes Agent, pinned to z.ai's latest flash model (owner). | Superseded by D7/D9 there; here any program is a `cmd:` backend of `--triage`, Hermes included. |
-| D5 | Local-model triage grows during development, behind a backend-neutral interface (owner). | Ported: `--triage` takes a spec (`fm:`, `cmd:`, chains), `src/gsd/triage.ts`. |
-| D6 | The Path clear experiment runs on `qbsilencer` (owner). | Shepherd's own experiment; nothing here. |
-| D7, D9 | Triage chain: Apple on-device Foundation Models, then Private Cloud Compute, then Hermes (owner). | Ported as specs: `fm:ondevice>fm:pcc>cmd:...` over Shepherd.app's `fm.sock`; golden mode's veto asks it ("Triage"). |
-| D8 | A native macOS menu-bar app, "Shepherd", beside the daemon (owner). | Step 3: Shepherd.app becomes a client of the bridge socket (`State.shepherd`, `shepherd.*`), checking `hello`'s `protocol`. The `mods/shepherd` console is the Herdr-side counterpart. |
-| D10 | A `routine_continue` verdict needs a second model to agree; disagreement takes the cautious class; greedy decoding. | Not needed yet: nothing here replies on a class, and the veto acts on the cautious classes only. Kept as the bar (step 4: routine_continue precision ≥ 0.95, no prod or destructive item called routine) for any reply on a class later. |
-| D11 | Repos: `christmas-island/shepherd` (dev) and `solidsystems/shepherd` (prod mirror) (owner). | The port lives here; the shepherd repos take only the claim fixes (D14 and after) until the daemon is retired. |
-| D12 | Track spaces, tabs and checkouts, not single terminals; rulings S1–S6 (owner asked; the rules were the agents'). | In part: S1, S2 and S4 below. |
-| D13 | The golden path: the recommended option, every discussion area, Submit; "Go with the recommended option." to a prose question offering one; `/clear` before every command; never-auto areas, triage vetoes, the sibling guard and the branch pin still apply (owner). | `--golden` on a `--gsd` shepherd ("Golden mode"), without the triage veto. `answer_menu` is the same answerer for any agent. |
-| D13a | When golden mode won't answer, say so: `wont_answer`, the question, the reason, what was already answered; partial answers are fine (owner). | Ported: a menu golden mode stopped on reaches the agent as `inbox`, rule `golden-menu-stopped`, with what it answered so far; the rules tell the agent to tell the user. |
-| D13b | A multi-select that picks which areas to discuss is exempt from the never-auto check (owner). | Ported: `isDiscussionMenu`. Extended by #27: GSD discuss's own flow menus get the option that moves on ("The menu answerer"). |
-| D14 | One supervisor per terminal with herdr-swarm; `optin` refuses what herdr-swarm holds, `t5@<origin>` labels included. | The other half lives here: "One supervisor per terminal". |
-| S1 | The checkout (git toplevel) is the unit of coordination; the herdr space the unit of display. | Ported: `Workspace` (`src/gsd/space.ts`) groups by checkout. |
-| S2 | Sibling guard: hold while another agent session on the checkout is working, blocked, or changed in the last 10 minutes; re-checked when the sibling changes and when its window ends. | Applied under `--golden`, with the re-check: at the sibling's quiet time, or every minute while it is busy; what it finds goes out as a `note` event (#41). |
-| S3 | `optin` shows the checkout and its sessions, and refuses a second driver on one checkout, or an active sibling without `--shared-checkout`. | Warns: `adopt` answers `sharedCheckout` when other members of the shepherd work in the same checkout (#42); it never refuses. Under `--golden` S2 holds them. |
-| S4 | Branch pin: `optin` records `shepherd.branch`; a later branch goes to the inbox until `optin` again. | Under `--golden`: the branch golden mode first saw, in memory, forgotten when the member leaves (release and adopt accepts a new one). No label, since the daemon reads `shepherd.branch` as its own pin. |
-| S5 | Watched spaces: a question in a non-opted agent of a space with an opted-in terminal is reported, never answered. | Not ported: a shepherd sees its members only. |
-| S6 | `shepherd spaces`: every space tab by tab, with checkout, branch and holds. | Not ported; the console shows the members, their holds (`held`) and status. |
+| ID      | Shepherd's decision                                                                                                                                                                                                                                                   | In herdr-swarm                                                                                                                                                                                                                                         |
+| ------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| D1      | Opt-in one terminal at a time, through the label `shepherd=auto`; no space-wide or global default (owner).                                                                                                                                                            | Superseded by membership: a shepherd's children and the terminals it adopts (`herdr.swarm.shepherd`), each by an explicit act. `shepherd=auto` stays the Python daemon's claim, refused here ("One supervisor per terminal"), until step 4 retires it. |
+| D2      | GSD Core: clear context when `current_phase` changes; plans in one phase keep it (owner).                                                                                                                                                                             | Ported: `wantsClear` (`src/gsd/next.ts`). Under `--golden`, D13 clears before every command instead.                                                                                                                                                   |
+| D3      | GSD Path: no clear by default; the §7a experiment decides (owner).                                                                                                                                                                                                    | Ported: the `shepherd.path_clear` label arms A (never, the default), B (phase change), C (always).                                                                                                                                                     |
+| D4, D4a | Triage by Hermes Agent, pinned to z.ai's latest flash model (owner).                                                                                                                                                                                                  | Superseded by D7/D9 there; here any program is a `cmd:` backend of `--triage`, Hermes included.                                                                                                                                                        |
+| D5      | Local-model triage grows during development, behind a backend-neutral interface (owner).                                                                                                                                                                              | Ported: `--triage` takes a spec (`fm:`, `cmd:`, chains), `src/gsd/triage.ts`.                                                                                                                                                                          |
+| D6      | The Path clear experiment runs on `qbsilencer` (owner).                                                                                                                                                                                                               | Shepherd's own experiment; nothing here.                                                                                                                                                                                                               |
+| D7, D9  | Triage chain: Apple on-device Foundation Models, then Private Cloud Compute, then Hermes (owner).                                                                                                                                                                     | Ported as specs: `fm:ondevice>fm:pcc>cmd:...` over Shepherd.app's `fm.sock`; golden mode's veto asks it ("Triage").                                                                                                                                    |
+| D8      | A native macOS menu-bar app, "Shepherd", beside the daemon (owner).                                                                                                                                                                                                   | Step 3: Shepherd.app becomes a client of the bridge socket (`State.shepherd`, `shepherd.*`), checking `hello`'s `protocol`. The `mods/shepherd` console is the Herdr-side counterpart.                                                                 |
+| D10     | A `routine_continue` verdict needs a second model to agree; disagreement takes the cautious class; greedy decoding.                                                                                                                                                   | Not needed yet: nothing here replies on a class, and the veto acts on the cautious classes only. Kept as the bar (step 4: routine_continue precision ≥ 0.95, no prod or destructive item called routine) for any reply on a class later.               |
+| D11     | Repos: `christmas-island/shepherd` (dev) and `solidsystems/shepherd` (prod mirror) (owner).                                                                                                                                                                           | The port lives here; the shepherd repos take only the claim fixes (D14 and after) until the daemon is retired.                                                                                                                                         |
+| D12     | Track spaces, tabs and checkouts, not single terminals; rulings S1–S6 (owner asked; the rules were the agents').                                                                                                                                                      | In part: S1, S2 and S4 below.                                                                                                                                                                                                                          |
+| D13     | The golden path: the recommended option, every discussion area, Submit; "Go with the recommended option." to a prose question offering one; `/clear` before every command; never-auto areas, triage vetoes, the sibling guard and the branch pin still apply (owner). | `--golden` on a `--gsd` shepherd ("Golden mode"), without the triage veto. `answer_menu` is the same answerer for any agent.                                                                                                                           |
+| D13a    | When golden mode won't answer, say so: `wont_answer`, the question, the reason, what was already answered; partial answers are fine (owner).                                                                                                                          | Ported: a menu golden mode stopped on reaches the agent as `inbox`, rule `golden-menu-stopped`, with what it answered so far; the rules tell the agent to tell the user.                                                                               |
+| D13b    | A multi-select that picks which areas to discuss is exempt from the never-auto check (owner).                                                                                                                                                                         | Ported: `isDiscussionMenu`. Extended by #27: GSD discuss's own flow menus get the option that moves on ("The menu answerer").                                                                                                                          |
+| D14     | One supervisor per terminal with herdr-swarm; `optin` refuses what herdr-swarm holds, `t5@<origin>` labels included.                                                                                                                                                  | The other half lives here: "One supervisor per terminal".                                                                                                                                                                                              |
+| S1      | The checkout (git toplevel) is the unit of coordination; the herdr space the unit of display.                                                                                                                                                                         | Ported: `Workspace` (`src/gsd/space.ts`) groups by checkout.                                                                                                                                                                                           |
+| S2      | Sibling guard: hold while another agent session on the checkout is working, blocked, or changed in the last 10 minutes; re-checked when the sibling changes and when its window ends.                                                                                 | Applied under `--golden`, with the re-check: at the sibling's quiet time, or every minute while it is busy; what it finds goes out as a `note` event (#41).                                                                                            |
+| S3      | `optin` shows the checkout and its sessions, and refuses a second driver on one checkout, or an active sibling without `--shared-checkout`.                                                                                                                           | Warns: `adopt` answers `sharedCheckout` when other members of the shepherd work in the same checkout (#42); it never refuses. Under `--golden` S2 holds them.                                                                                          |
+| S4      | Branch pin: `optin` records `shepherd.branch`; a later branch goes to the inbox until `optin` again.                                                                                                                                                                  | Under `--golden`: the branch golden mode first saw, in memory, forgotten when the member leaves (release and adopt accepts a new one). No label, since the daemon reads `shepherd.branch` as its own pin.                                              |
+| S5      | Watched spaces: a question in a non-opted agent of a space with an opted-in terminal is reported, never answered.                                                                                                                                                     | Not ported: a shepherd sees its members only.                                                                                                                                                                                                          |
+| S6      | `shepherd spaces`: every space tab by tab, with checkout, branch and holds.                                                                                                                                                                                           | Not ported; the console shows the members, their holds (`held`) and status.                                                                                                                                                                            |
 
 Still open from this log: S5, and D10's confirmation for a reply on a
 class, should one ever be added. None of
@@ -1774,6 +1775,16 @@ working on the console without agents.
 
 ### The other mods
 
+The ACP pane, Shepherd console and one-shot Swarm requests share the same
+newline-delimited JSON-RPC connection implementation. Each socket read
+scans only its own bytes. An unfinished line retains byte fragments until
+its newline arrives, then assembles and UTF-8-decodes them once. Closing
+a connection discards unfinished data and rejects pending requests; a
+socket that finishes opening after close is closed as well. The ACP and
+Shepherd watchdogs leave ten seconds to receive a ping response within
+a twenty-second cycle, safely below Herdr's thirty-second per-read
+timeout. No wire protocol or snapshot shape changes.
+
 - The `acp` pane shows a `shepherd` badge when `hello` says
   `shepherd: true`, with a Console button that opens the shepherd mod for
   that terminal to its right (`pane.split` with `mod: "shepherd"`). A
@@ -1782,6 +1793,22 @@ working on the console without agents.
   and terminal, that opens to the prompt as the agent got it. The source
   comes from `turn.start`, or from the user entry of the transcript for a
   client that connects later.
+- The ACP transcript uses a variable-height scroll container and a
+  bounded window of at most 64 rows (`mods/acp/history.js`). A wheel or
+  trackpad gesture near either end shifts the window by 16 rows, clamped
+  at the ends. Interior gestures return after a geometry-only check.
+  Reading anchors the window to a stable row key; if that row is evicted,
+  the earliest retained window is shown. Row heights and Herdr's native
+  reveal-item operation preserve the previous viewport boundary when
+  possible, rather than guaranteeing an exact pixel offset. Latest and
+  a submitted prompt return to the tail. The full retained model and
+  protocol are unchanged. Bounded windows preserve interactive,
+  variable-height content that the native lazy-list API cannot host.
+- Tool cards show a compact title and status until opened. Only the
+  selected detail allocates a read-only editor, for commands, output,
+  diffs or oversized messages. It displays 16,384 UTF-16 code units per
+  page without splitting surrogate pairs; Copy full copies the selected
+  section in full. Full commands are not shown in hover previews.
 - The spawn dialog has a Shepherd switch. On, the `spawn` props carry
   `shepherd: true` and the pane starts the bridge with `--shepherd` (the
   mock bridge too). The permissions choice is unchanged: it is the
@@ -1933,6 +1960,7 @@ picks from it.
   Epoch's `benchmark_metadata.csv` names each file's headline column;
   twenty files, GPQA Diamond and SWE-bench Verified among them, keep it
   under a header that was not read at first.
+
 - Unstated efforts (`efforts.ts`): most rows name no effort, and "default"
   is three things: the level an API uses when a request sets none, the
   level a vendor's agent starts at, and the level a person last picked
@@ -2105,7 +2133,7 @@ at the pick.
   thousandth of the median rounded to free, and a weight divided by it.
 - At the levels under it each model stands with its cheapest entry that
   cleared the bar, and the pick among models is weighted by `cost **
-  -costPull` (1 by default; 0 picks evenly). The cost is `successCost`
+-costPull` (1 by default; 0 picks evenly). The cost is `successCost`
   where there is one, else `cost`; an entry no benchmark priced takes
   its model's dearest known price.
 - `fast`: among the models that clear the bar, prefer the quicker: the
@@ -2134,7 +2162,7 @@ at the pick.
 - With the leader in `avoid`, `frontier` counts down from the best model
   that is not avoided (with `strict`, nor alike one that is): the best of the rest, where it used to be nothing
   when the rest sat more than a step under the leader. With `costPull:
-  0` a model still stands with its cheaper effort.
+0` a model still stands with its cheaper effort.
 - `standings` runs the same pick many times and gives the share of each
   model at each effort: what a caller is shown before it picks is what
   it would get.
@@ -2245,7 +2273,7 @@ at the pick.
   needs. A turn that ends well removes the mark. Codex's is the one met so far
   (2026-12-11): the prompt fails with "Internal error" and data
   `{"message": "You've hit your usage limit … try again at Dec 13th, 2026
-  12:49 AM.", "codexErrorInfo": "usageLimitExceeded"}`, and that date is
+12:49 AM.", "codexErrorInfo": "usageLimitExceeded"}`, and that date is
   read. For the other agents the patterns are a guess until they have
   met the real message: a mark set
   wrongly costs an hour of picks and never the agent's use by name.
@@ -2260,6 +2288,81 @@ at the pick.
 
 Not built yet: a level for a spawn on another machine; the spawn dialog;
 a view of how much of each plan is used before it runs out.
+
+## A turn of the agent's own
+
+An agent can work with no prompt. Claude Code goes on by itself when a
+background task it started ends (a build, a test run), and
+claude-agent-acp streams that reply outside any `session/prompt`. Seen
+live on 2026-12-07 with claude-agent-acp 0.109.1: after a shepherd's turn
+had ended, the background tool calls finished (`tool_call_update`), and
+8 s later 53 `agent_message_chunk`s of a new reply came, then a
+`usage_update`, with no `session/prompt` running. The bridge had no turn
+for them, which cost three things:
+
+- the terminal: the text took the `❯` mark's place and its last word,
+  held back for the wrap, never went out (nothing ends a turn that does
+  not exist): the reply stopped mid-sentence with no prompt after it;
+- the status stayed `done` while the agent worked, in Herdr and in hc;
+- a shepherd heard nothing when the reply ended, since its member's
+  status never left `done`.
+
+So the bridge makes such work a turn with `source: "agent"` and no
+prompt (`docs/bridge-protocol.md`, "A turn of the agent's own"). It goes
+through the same start and end as any turn: `turn.start`, `working`,
+`turn.end`, `done`, the shepherd's status rule, the prompt mark. Where it
+starts on the terminal, `(continues on its own)` stands in for the
+prompt line, and `read` prints the same.
+
+Where it starts is plain: the first update that says the agent is at
+work. Where it ends is not: ACP has no such signal. The bridge takes two:
+
+- a `usage_update` with a `cost`. Claude's adapter sends one at each
+  model cycle's `result`, its own cycles included, and only there (the
+  mid-stream ones carry no cost). That ends a Claude turn of its own at
+  once.
+- for an agent that sends none, 30 s with no update, no tool call of the
+  turn open and no permission request open. Long enough that the wait
+  for a model's next output after a tool does not end the turn; the cost
+  is a `done` up to 30 s late, for agents that rarely do this at all.
+
+Prompts and events wait for the turn, as they wait for any turn: one
+turn at a time is what `wait`, the queue and the shepherd's batching rest
+on. `cancel` ends it at once, `cancelled`, after sending `session/cancel`
+(the adapter interrupts its own turn on a stop).
+
+`lastAgentText`, where a shepherd's `done` and the A2A daemon get a
+reply, now reads the last turn that ended rather than the latest one: a
+turn of the agent's own can start between hearing of an end and fetching
+its reply. It still cannot tell two turns apart that both ended before
+the fetch; a reply of the agent's own comes seconds after its trigger at
+the earliest (a background task's run), and a fetch takes milliseconds.
+
+Not done:
+
+- The JetBrains AIR extension of claude-agent-acp announces each of its
+  own turns as a task (`async_task_spawned`, `taskType: "turn"`, and
+  `async_task_state_update` at its end). Rejected: a client gets it only
+  by declaring itself AIR in `clientCapabilities._meta`, which turns on
+  other AIR-only behaviour in the adapter; the updates are not ACP, so
+  the SDK's schema drops them before the bridge sees them; and no other
+  agent has them.
+- Showing the text without a turn (a redraw of the prompt mark once the
+  text stops) fixed the terminal only: the status and the shepherd stayed
+  blind. Flushing after every chunk was worse: a reply in a burst of 53
+  chunks would print one fragment per line.
+- Ending on silence alone: a model that thinks for a while after a tool
+  would end its turn early and start a second one, so a shepherd would
+  get two `done` events for one reply.
+
+Risk: an adapter that sends text, a thought or a plan just after it
+answered a prompt opens a turn of the agent's own that, without a usage
+with a cost after it, only the 30 s of quiet ends: `working` that long
+for nothing. Claude's adapter sends its usage with a cost before its
+answer, so it was not seen.
+
+Open: the A2A daemon maps its tasks to turns it started; a turn of the
+agent's own in one of its children was not checked there.
 
 ## Decisions
 
@@ -2321,6 +2424,12 @@ a view of how much of each plan is used before it runs out.
   it up) reads the template and frames it the same way. The caller's
   flags win, because the person picking an agent in a run sheet is
   choosing over the template's defaults.
+- 2026-12-07: work an agent does with no prompt (Claude Code going on
+  when a background task ends) is a turn of its own, `source: "agent"`,
+  ended by a `usage_update` with a cost or by 30 s of quiet (see "A turn
+  of the agent's own"). Chosen over the AIR task extension, which is
+  Claude-only, not ACP, and dropped by the SDK, and over a terminal-only
+  redraw, which left the status `done` and a shepherd unaware.
 - 2026-12-03: the `acp` pane reaches a bridge on another machine through
   `herdr-swarm tunnel`, one ssh `-W` stream per connection (see "Remote
   machines"). The spawn dialog opened from a space on another machine
@@ -2347,3 +2456,17 @@ a view of how much of each plan is used before it runs out.
   - Children a shepherd spawns default to `parent` permissions (the user
     accepted this default).
   - After Stop the shepherd reports `idle` with the message `stopped`.
+
+## Native history recovery
+
+The registry remains the source of the agent command and environment.
+`sessions` opens a short-lived ACP connection, negotiates capabilities, and
+requests one `session/list` page without creating a session. A loaded bridge
+uses the selected session's ID and cwd with `session/load`, supplies its MCP
+servers, and buffers historical updates until its new snapshot is ready.
+An unsupported or failed load is not retried as session creation. The
+existing live bridge's label and a local per-session lock prevent duplicate
+Swarm resumes. Outside clients are not covered. The new-agent dialog filters
+and pages native session metadata and passes the selected cwd and additional
+roots; it does not read agent-specific history files. See the bridge protocol
+for the snapshot notification and README for limitations.

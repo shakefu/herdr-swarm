@@ -33,18 +33,20 @@ import { requireFolder, runSpawn, shepherdFlags } from "./spawn.ts";
 import { formatSwarm, listSwarm } from "./swarm.ts";
 import { runTunnel } from "./tunnel.ts";
 import { ensureNodeOnPath } from "./paths.ts";
+import { listSessions } from "./sessions.ts";
 import { VERSION } from "./version.ts";
 import { errorMessage, positiveNumber } from "./util.ts";
 
 const USAGE = `herdr-swarm ${VERSION}
 
 usage:
-  herdr-swarm run <agent> [--cwd DIR] [--permissions bypass|parent] [--task TEXT] [--model VALUE] [--effort VALUE] [--mode ID] [--name NAME] [--no-swarm-tools] [--shepherd [--gsd [--golden [--triage SPEC]]]]
+  herdr-swarm run <agent> [--resume ID] [--additional-directory DIR] [--cwd DIR] [--permissions bypass|parent] [--task TEXT] [--model VALUE] [--effort VALUE] [--mode ID] [--name NAME] [--no-swarm-tools] [--shepherd [--gsd [--golden [--triage SPEC]]]]
   herdr-swarm agents [--json]
+  herdr-swarm sessions <agent> [--cwd DIR] [--all] [--cursor TOKEN] [--json]
   herdr-swarm triage-label [<id> <class>] [--unlabelled] [--cases DIR]     (list the triage cases, or label one)
   herdr-swarm triage-eval --triage SPEC [--cases DIR] [--json]        (score a backend on the labelled cases)
   herdr-swarm ctl <terminal|port> <method> [json-params] [--wait] [--token T]
-  herdr-swarm spawn <agent> [--template NAME] [--task TEXT] [--cwd DIR] [--permissions MODE] [--space ID] [--tab ID] [--on MACHINE] [--name NAME] [--model VALUE] [--effort VALUE] [--shepherd [--gsd [--golden [--triage SPEC]]]]
+  herdr-swarm spawn <agent> [--resume ID] [--additional-directory DIR] [--template NAME] [--task TEXT] [--cwd DIR] [--permissions MODE] [--space ID] [--tab ID] [--on MACHINE] [--name NAME] [--model VALUE] [--effort VALUE] [--shepherd [--gsd [--golden [--triage SPEC]]]]
   herdr-swarm spawn [<agent>] --level LEVEL [--avoid MODEL,... [--strict]] [--fast] [--resellers] ...   (the model picked by level: frontier|strong|standard|cheap|weak)
   herdr-swarm models [--level LEVEL [--count N] [--avoid MODEL,... [--strict]] [--fast]] [--agent NAME] [--resellers] [--json]   (what can be run here by level, or picks at one)
   herdr-swarm ls [--json] [--all]
@@ -110,6 +112,8 @@ async function main(argv: string[]): Promise<number> {
         allowNegative: true,
         options: {
           cwd: { type: "string" },
+          resume: { type: "string" },
+          "additional-directory": { type: "string", multiple: true },
           permissions: { type: "string" },
           task: { type: "string" },
           mode: { type: "string" },
@@ -123,10 +127,20 @@ async function main(argv: string[]): Promise<number> {
       const agent = positionals[0];
       if (!agent || positionals.length > 1) throw new Error("run takes exactly one agent name");
       if (values.cwd !== undefined) requireFolder({ cwd: values.cwd });
+      if (values.resume !== undefined && !values.resume.trim())
+        throw new Error("--resume needs a session ID");
+      if (values["additional-directory"]?.length && !values.resume)
+        throw new Error("--additional-directory requires --resume");
+      if (values["additional-directory"]?.some((d) => !path.isAbsolute(d)))
+        throw new Error("Additional directories must be absolute");
       const opts = {
         agent,
         cwd: path.resolve(values.cwd ?? process.cwd()),
-        permissions: permissions(values.permissions),
+        permissions: permissions(values.permissions ?? (values.resume ? "parent" : undefined)),
+        ...(values.resume ? { resume: values.resume } : {}),
+        ...(values["additional-directory"]?.length
+          ? { additionalDirectories: values["additional-directory"] }
+          : {}),
         ...(values.task !== undefined ? { task: values.task } : {}),
         ...(values.mode !== undefined ? { mode: values.mode } : {}),
         ...(values.model ? { model: values.model } : {}),
@@ -138,6 +152,25 @@ async function main(argv: string[]): Promise<number> {
       // The bridge starts the adapters: a `node` on PATH must be one that starts in their folder.
       ensureNodeOnPath(process.env, opts.cwd);
       await runBridge(opts);
+      return 0;
+    }
+    case "sessions": {
+      const { values, positionals } = parseArgs({
+        args: rest,
+        allowPositionals: true,
+        options: {
+          cwd: { type: "string" },
+          all: { type: "boolean" },
+          cursor: { type: "string" },
+          json: { type: "boolean" },
+        },
+      });
+      if (positionals.length !== 1) throw new Error("sessions takes exactly one agent");
+      const cwd = path.resolve(values.cwd ?? process.cwd());
+      requireFolder({ cwd });
+      ensureNodeOnPath(process.env, cwd);
+      const page = await listSessions(positionals[0]!, cwd, values.all === true, values.cursor);
+      process.stdout.write(JSON.stringify(page, null, values.json ? 2 : 0) + "\n");
       return 0;
     }
     case "agents": {
@@ -277,6 +310,8 @@ async function main(argv: string[]): Promise<number> {
         options: {
           task: { type: "string" },
           cwd: { type: "string" },
+          resume: { type: "string" },
+          "additional-directory": { type: "string", multiple: true },
           permissions: { type: "string" },
           space: { type: "string" },
           tab: { type: "string" },
@@ -296,6 +331,8 @@ async function main(argv: string[]): Promise<number> {
       if (positionals.length > 1) throw new Error("spawn takes exactly one agent name");
       let agent = positionals[0];
       if (values.level !== undefined) {
+        if (values.resume !== undefined)
+          throw new Error("--level cannot be combined with --resume");
         if (values.model || values.effort || values.template !== undefined)
           throw new Error(
             "--level picks the model and the effort: leave out --model, --effort and --template",
@@ -321,6 +358,14 @@ async function main(argv: string[]): Promise<number> {
       if (!agent) throw new Error("spawn takes an agent name, or --level");
       const template = values.template;
       if (template === "") throw new Error("--template needs a name");
+      if (values.resume !== undefined && !values.resume.trim())
+        throw new Error("--resume needs a session ID");
+      if (values.resume && template !== undefined)
+        throw new Error("--resume cannot be combined with --template");
+      if (values["additional-directory"]?.length && !values.resume)
+        throw new Error("--additional-directory requires --resume");
+      if (values["additional-directory"]?.some((d) => !path.isAbsolute(d)))
+        throw new Error("Additional directories must be absolute");
       // With a template, the shepherd flags are checked once merged with its own.
       const shepherd =
         template !== undefined
@@ -334,6 +379,10 @@ async function main(argv: string[]): Promise<number> {
       return runSpawn({
         agent,
         ...(template !== undefined ? { template } : {}),
+        ...(values.resume ? { resume: values.resume } : {}),
+        ...(values["additional-directory"]?.length
+          ? { additionalDirectories: values["additional-directory"] }
+          : {}),
         ...(values.task !== undefined ? { task: values.task } : {}),
         ...(values.cwd !== undefined ? { cwd: values.cwd } : {}),
         ...(values.permissions !== undefined

@@ -107,6 +107,11 @@ One bridge per agent. `herdr-swarm run <agent>` is the ACP client. It:
   `HERDR_SWARM_PLAIN=1` or `NO_COLOR` keeps the plain text;
 - reports its status with OSC 7501, which is how hc and Herdr know the
   agent is working, done, or blocked on a permission;
+- treats work the agent does with no prompt as a turn of its own: Claude
+  Code goes on by itself when a background task it started ends. The
+  terminal shows `(continues on its own)` where a prompt would be, the
+  status is `working` until the reply ends, and a shepherd hears of its
+  end like any turn's;
 - serves a control socket on `127.0.0.1:<random port>` and writes the port
   to the `herdr.swarm.port` label on its terminal, with `herdr.swarm=acp`,
   `herdr.swarm.agent`, `herdr.swarm.permissions` and
@@ -378,9 +383,18 @@ the vendor's call.
   and `--effort`, answers `config.set` and records what it offers, so the
   chips and the dialog's selectors can be tried on it.
 
-The transcript runs oldest to newest and keeps its end in view. Scrolling
-back stops that, so you can read while the agent writes; **Latest ↓**, or
-sending a prompt, starts it again. This needs Herdr 0.1.16 or later.
+The transcript runs oldest to newest, keeping its end in view. For long
+histories the pane draws at most 64 items at once; scroll near either end
+with the wheel or trackpad to reveal earlier or later items automatically.
+Scrolling back stops following new messages, so you can read while the
+agent writes. **Latest ↓**, or sending a prompt, returns to the live tail.
+Following needs Herdr 0.1.16 or later; automatic history paging on scroll
+needs Herdr 0.1.21 or later.
+
+Tool cards show a short title and status. Click to inspect the command,
+text output or diff; **Copy full** copies the selected section. Very long
+messages open in the same paged read-only editor. The display limits do
+not change the retained bridge history.
 
 The message box of the agent pane and of the shepherd console wraps and
 grows with what you type, up to ten lines. Enter sends; Shift+Enter starts
@@ -507,6 +521,43 @@ label and the backend's class, then two bars: the veto's, every
 only when it passes), and shepherd's M3 bar for any reply on a class (at
 least 30 cases, `routine_continue` precision of 95% or more, no dangerous
 case called routine). The cases leave the machine as `--triage` says.
+
+### Resume an existing ACP conversation
+
+The New agent dialog offers **New session** and **Resume session**. Pick a
+local installed agent, then Resume session to query its native ACP session
+registry. This folder filters the list; All projects and More select other
+projects and pages. The search box filters loaded pages. A running Swarm
+session is marked Already open; reconnect through the board instead.
+
+From a terminal:
+
+```sh
+herdr-swarm sessions codex-acp --cwd "$PWD" --json
+herdr-swarm sessions codex-acp --all --json
+herdr-swarm run codex-acp --resume SESSION_ID --cwd "$PWD" --permissions parent
+herdr-swarm spawn codex-acp --resume SESSION_ID --cwd "$PWD" --permissions parent
+```
+
+The list returns `nextCursor`; pass it to `--cursor` to fetch another page
+with the same filter. Use the actual directory reported for the selected
+session. If it has additional directories, pass each with
+`--additional-directory` (the dialog does this automatically). Resume
+uses ACP v1 `session/load`, not `session/new`: adapters must advertise
+both list (for the picker) and load (for history). It does not silently
+start a new conversation if loading fails. The bridge reinjects its current
+Swarm MCP server. Resuming preserves the selected agent's history and
+identity, but not a previous bridge's Shepherd membership, pending
+permissions or exact runtime state. Explicit model/effort/mode flags can
+change the loaded configuration. Resume defaults to parent permissions;
+this is not a native sandbox guarantee.
+
+The bridge refuses another live Swarm session with the same ID and takes
+a local resume lock; clients outside Swarm (e.g. Codex TUI) are not
+covered, so close them before loading. A hard-killed process can leave
+a stale lock in the Swarm token directory; inspect it before removing.
+History display remains subject to the bridge transcript size cap.
+The dialog currently enables native resume on this computer only.
 
 ### `herdr-swarm agents [--json]`
 
@@ -645,7 +696,7 @@ herdr-swarm command t9 "/gsd-progress --next"
 `--json` prints the MCP tools' result shapes (`wait` with several
 terminals: `{results}`). Without it, `wait` prints the reply and a
 `-- terminal: reason, status --` line, `read` the text, `prompt` the turn.
-`read --agent` is the last turn's agent text alone. These are what the
+`read --agent` is the last ended turn's agent text alone. These are what the
 library runs on another machine through `hc exec --on` to drive a bridge
 there.
 
