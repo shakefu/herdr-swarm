@@ -7,6 +7,7 @@
   `cancel`, `kill`, `answer`, `keys`, `answer-menu`, `command`, `config`, and a
   shepherd's `stop`, `adopt`, `release`), and `triage-label` and
   `triage-eval` over `gsd/corpus.ts`.
+- `sessions.ts`: one-shot native ACP session listing, local resume lock and live-session guard.
 - `bridge.ts`: `run`, one process per agent: spawns the adapter, the ACP
   client, the turn queue and the turns the agent runs by itself
   (`beginAgentTurn`, `source: "agent"`), permissions, PTY stdin/stdout,
