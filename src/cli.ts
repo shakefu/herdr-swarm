@@ -237,11 +237,16 @@ async function main(argv: string[]): Promise<number> {
         );
         return 0;
       }
+      let count: number | undefined;
+      if (values.count !== undefined) {
+        const parsed = positiveNumber("count", values.count, 1);
+        if (!Number.isInteger(parsed))
+          throw new Error(`--count must be a whole number >= 1, not ${values.count}`);
+        count = parsed;
+      }
       const picked = pickHere({
         level: values.level,
-        ...(values.count !== undefined
-          ? { count: Math.floor(positiveNumber("--count", values.count, 1)) }
-          : {}),
+        ...(count !== undefined ? { count } : {}),
         ...levelFlags(values),
         ...(values.agent ? { agent: values.agent } : {}),
       });

@@ -121,26 +121,37 @@ export function withFileLock<T>(file: string, update: () => T): T {
   const lock = `${file}.lock`;
   mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
   const pause = new Int32Array(new SharedArrayBuffer(4));
-  let held = false;
-  for (let tries = 0; tries < 400 && !held; tries++) {
+  let heldIno: number | null = null;
+  const deadline = Date.now() + 4000;
+  while (heldIno === null && Date.now() < deadline) {
     try {
       mkdirSync(lock);
-      held = true;
+      heldIno = statSync(lock).ino;
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
       try {
-        if (Date.now() - statSync(lock).mtimeMs > 2000)
-          rmSync(lock, { recursive: true, force: true });
-        else Atomics.wait(pause, 0, 0, 5);
+        if (Date.now() - statSync(lock).mtimeMs > 2000) {
+          const stale = `${lock}.${process.pid}.${Date.now()}`;
+          renameSync(lock, stale);
+          rmSync(stale, { recursive: true, force: true });
+        } else {
+          Atomics.wait(pause, 0, 0, 5);
+        }
       } catch {
-        // Gone between the two calls: try again.
+        // Gone or already reclaimed between the calls: try again.
       }
     }
   }
   try {
     return update();
   } finally {
-    if (held) rmSync(lock, { recursive: true, force: true });
+    if (heldIno !== null) {
+      try {
+        if (statSync(lock).ino === heldIno) rmSync(lock, { recursive: true, force: true });
+      } catch {
+        /* already gone */
+      }
+    }
   }
 }
 

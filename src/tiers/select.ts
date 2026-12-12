@@ -27,8 +27,13 @@ export type LevelName = (typeof LEVELS)[number];
 
 /** A level as a caller may write it: `0`..`4`, `"2"` or `"standard"`. null: not a level. */
 export function parseLevel(level: number | string): number | null {
-  const named = LEVELS.indexOf(String(level).toLowerCase() as LevelName);
-  const n = named >= 0 ? named : typeof level === "number" ? level : Number(level || NaN);
+  if (typeof level === "number") {
+    return Number.isInteger(level) && level >= 0 && level < LEVELS.length ? level : null;
+  }
+  const trimmed = level.trim().toLowerCase();
+  if (!trimmed) return null;
+  const named = LEVELS.indexOf(trimmed as LevelName);
+  const n = named >= 0 ? named : Number(trimmed);
   return Number.isInteger(n) && n >= 0 && n < LEVELS.length ? n : null;
 }
 
@@ -224,6 +229,7 @@ export function levelsOf(
   available?: (entry: TierEntry) => boolean,
 ): Array<{ entry: TierEntry; level: LevelName | null; held: boolean }> {
   const pickable = field(file, { level: 0, ...(available ? { available } : {}) });
+  if (!pickable.length) return file.entries.map((entry) => ({ entry, level: null, held: false }));
   const models = byModelOf(pickable);
   const { bar } = bars(file, models);
   const known = new Set(pickable);

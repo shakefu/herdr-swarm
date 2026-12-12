@@ -248,23 +248,20 @@ export async function fetchSources(cache: string): Promise<void> {
         .sort()
         .reverse();
       let release: string | undefined;
-      for (const date of dates.slice(0, 6)) {
+      let tableBuf: Buffer | undefined;
+      for (const date of dates.slice(0, 20)) {
         try {
-          await save(
-            path.join(dir("livebench"), "table.csv"),
-            `${SOURCES.livebench.url}/data/${date}/table.csv`,
-          );
+          tableBuf = await download(`${SOURCES.livebench.url}/data/${date}/table.csv`);
           release = date;
           break;
         } catch {
           // Not a release folder.
         }
       }
-      if (!release) throw new Error("no release in its script");
-      await save(
-        path.join(dir("livebench"), "llm_time.csv"),
-        `${SOURCES.livebench.url}/data/${release}/llm_time.csv`,
-      );
+      if (!release || !tableBuf) throw new Error("no release in its script");
+      const timeBuf = await download(`${SOURCES.livebench.url}/data/${release}/llm_time.csv`);
+      writeFileSync(path.join(dir("livebench"), "table.csv"), tableBuf);
+      writeFileSync(path.join(dir("livebench"), "llm_time.csv"), timeBuf);
       // The script names the effort each model was run at; the CSVs do not.
       writeFileSync(path.join(dir("livebench"), "main.js"), bundle);
     },
@@ -312,20 +309,23 @@ export async function fetchSources(cache: string): Promise<void> {
       }
     },
     rebench: () => save(path.join(dir("rebench"), "index.html"), SOURCES.rebench.url),
-    openrouter: () =>
-      save(path.join(dir("openrouter"), "leaderboard.json"), SOURCES.openrouter.url),
+    openrouter: async () => {
+      const body = await download(SOURCES.openrouter.url);
+      JSON.parse(body.toString("utf8"));
+      writeFileSync(path.join(dir("openrouter"), "leaderboard.json"), body);
+    },
     tau: async () => {
       const manifest = await download(`${SOURCES.tau.url}/manifest.json`);
-      // Read before it is kept: an error page in its place must not replace the last good one.
+      // Read before it is kept: an error page or empty manifest must not replace the last good one.
       const { submissions } = JSON.parse(manifest.toString("utf8")) as { submissions?: string[] };
-      writeFileSync(path.join(dir("tau"), "manifest.json"), manifest);
       const ids = (submissions ?? []).filter(tauId);
+      if (!ids.length) throw new Error("manifest listed no submissions");
+      writeFileSync(path.join(dir("tau"), "manifest.json"), manifest);
       for (const id of ids)
         try {
-          await save(
-            path.join(dir("tau"), `${id}.json`),
-            `${SOURCES.tau.url}/${id}/submission.json`,
-          );
+          const body = await download(`${SOURCES.tau.url}/${id}/submission.json`);
+          JSON.parse(body.toString("utf8"));
+          writeFileSync(path.join(dir("tau"), `${id}.json`), body);
         } catch {
           // One submission missing costs that one; the count says so.
         }
@@ -1202,7 +1202,10 @@ export function loadSources(cache: string): Loaded & { files: Record<string, num
         .filter((o) => !unrunnable(o.model) && !closed.has(o.model))
         .map(pinEffort),
     );
-    for (const [k, v] of part.released) all.released.set(k, v);
+    for (const [k, v] of part.released) {
+      const d = v.slice(0, 10);
+      if (/^\d{4}-\d\d-\d\d$/.test(d) && d < (all.released.get(k) ?? "9")) all.released.set(k, d);
+    }
     for (const [k, v] of part.names) if (!all.names.has(k)) all.names.set(k, v);
     for (const [k, v] of part.labs) if (!all.labs.has(k)) all.labs.set(k, v);
   };
@@ -1248,11 +1251,11 @@ export function loadSources(cache: string): Loaded & { files: Record<string, num
       const version = r["model_version"] ?? "";
       if (r["model_group"]) groups.set(version, r["model_group"]);
       const model = epochModel(splitEffort(version).name, r["model_group"]);
-      access.set(model, [
-        ...(access.get(model) ?? []),
-        /^(unreleased|limited access)$/i.test(r["accessibility"] ?? ""),
-      ]);
-      if (r["date"] && !dated.has(model)) dated.set(model, r["date"]);
+      const closedRow = /^(unreleased|limited access)$/i.test(r["accessibility"] ?? "");
+      access.set(model, [...(access.get(model) ?? []), closedRow]);
+      const d = (r["date"] ?? "").slice(0, 10);
+      if (!closedRow && /^\d{4}-\d\d-\d\d$/.test(d) && d < (dated.get(model) ?? "9"))
+        dated.set(model, d);
     }
   const closed = new Set(
     [...access].filter(([, each]) => each.every(Boolean)).map(([model]) => model),

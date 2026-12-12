@@ -12,6 +12,7 @@ import {
 } from "../src/levels.ts";
 import type { TierEntry, TiersFile } from "../src/tiers/build.ts";
 import { seeded } from "../src/tiers/fit.ts";
+import { parseLevel } from "../src/tiers/select.ts";
 
 const entry = (
   model: string,
@@ -123,6 +124,9 @@ describe("levels", () => {
     expect(tableModel({ value: "default", name: "Default (recommended)" }, known)).toBeNull();
     // Two keys ending alike match neither.
     expect(tableModel({ value: "pro-1" }, new Set(["a-pro-1", "b-pro-1"]))).toBeNull();
+    // An Ollama size tag (`model:31b`) keeps its family, never matching an unrelated `-31b` model.
+    expect(tableModel({ value: "ollama/qwen3:31b" }, new Set(["gemma-4-31b"]))).toBeNull();
+    expect(tableModel({ value: "ollama/qwen3:31b" }, new Set(["qwen3-31b"]))).toBe("qwen3-31b");
   });
 
   const offers = offersOf(file, caches);
@@ -306,5 +310,7 @@ describe("levels", () => {
       "standard claude-acp claude-opus-5-5@low",
       "standard opencode glm-5-3@null",
     ]);
+    expect(runnable(file, [])).toEqual([]);
+    expect(parseLevel("   ")).toBeNull();
   });
 });

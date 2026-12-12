@@ -64,14 +64,20 @@ export const EFFORTS = new Set([
  * given it, or its results join no other source's.
  */
 export function modelKey(name: string): string {
+  const hadSlash = name.includes("/");
+  const stripped = name
+    .toLowerCase()
+    // A provider path (`openrouter/anthropic/x`), a tag behind (`x:free`, `x:thinking`), a
+    // vendor in front (`OpenAI: x`, `xai:x`), without stripping a size/quant tag (`qwen3:31b`).
+    .replace(/^.*\//, "")
+    .replace(/:(free|thinking|tee|beta|extended|nitro|online|floor|exacto|latest)$/, "");
+  const unprefixed =
+    /:\s+/.test(stripped) ||
+    (!hadSlash && !/:(?:\d+(?:\.\d+)?[bmk]\b|q\d|fp\d|int\d)/i.test(stripped))
+      ? stripped.replace(/^[^:]*:\s*/, "")
+      : stripped.replaceAll(":", "-");
   return (
-    name
-      .toLowerCase()
-      // A provider path (`openrouter/anthropic/x`), a tag behind (`x:free`, `x:thinking`), a
-      // vendor in front (`OpenAI: x`, `xai:x`).
-      .replace(/^.*\//, "")
-      .replace(/:(free|thinking|tee|beta|extended|nitro|online|floor)$/, "")
-      .replace(/^[^:]*:\s*/, "")
+    unprefixed
       // A mode in brackets is the model's name where the sources also write it with a hyphen
       // (`claude-opus-4-5-thinking`); any other bracket is a note.
       .replace(/\(\s*(?:extended\s+)?thinking\s*\)/g, "-thinking")

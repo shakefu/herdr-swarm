@@ -14,7 +14,7 @@ permissions:
 
 concurrency:
   group: tiers
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   rebuild:
@@ -45,27 +45,37 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          # The date in the file changes every run: what counts is the entries and what they were read from.
+          # The date in the file changes every run: what counts is the entries, method bars and sources.
+          branch="chore/model-table"
           git show HEAD:data/tiers.json > /tmp/before.json
           if node -e '
             const read = (file) => {
-              const { entries, similarity, sources } = JSON.parse(require("fs").readFileSync(file, "utf8"));
-              return JSON.stringify({ entries, similarity, sources });
+              const { method, entries, similarity, sources } = JSON.parse(require("fs").readFileSync(file, "utf8"));
+              return JSON.stringify({
+                method: { floor: method.floor, step: method.step, maxError: method.maxError },
+                entries,
+                similarity,
+                sources,
+              });
             };
             process.exit(read("/tmp/before.json") === read("data/tiers.json") ? 0 : 1);
           '; then
             echo "no change"
+            stale="$(gh pr list --head "$branch" --state open --json number --jq '.[0].number // empty')"
+            if [ -n "$stale" ]; then
+              gh pr close "$stale" --comment "Closing: latest rebuild matches main."
+            fi
             exit 0
           fi
           # One branch, so a rebuild updates the pull request that is open and does not open another.
-          branch="chore/model-table"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git switch -c "$branch"
+          git switch -C "$branch"
           git add data/tiers.json
           git commit -m "chore(tiers): rebuild the model table"
           git push --force -u origin "$branch"
           # Open only: a merged or closed one on this branch is last time's.
-          [ "$(gh pr list --head "$branch" --state open --json number --jq length)" != "0" ] ||
-            gh pr create --title "chore(tiers): rebuild the model table" \
+          open="$(gh pr list --head "$branch" --state open --json number --jq length)"
+          [ "$open" != "0" ] ||
+            gh pr create --base main --title "chore(tiers): rebuild the model table" \
               --body "The weekly rebuild of \`data/tiers.json\` from the benchmark sources (\`script/tiers --strict\`). CI does not run on a pull request opened by this workflow's token: close and reopen it to start the checks."

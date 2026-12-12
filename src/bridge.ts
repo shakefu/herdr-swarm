@@ -201,6 +201,8 @@ export class Bridge {
   private running: QueuedTurn | null = null;
   /** true once a turn has produced anything: only a session's first output-less turn is an error. */
   private answered = false;
+  /** true once the running turn has seen a tool call, even if long thoughts later evict it. */
+  private turnWorked = false;
   /** A shepherd's rules went out with its first prompt. */
   private rulesSent = false;
   private pending = new Map<string, PendingPermission>();
@@ -522,6 +524,12 @@ export class Bridge {
 
   private onUpdate(update: SessionUpdate, sessionId: string): void {
     const turn = this.running?.turn ?? this.store.state.turn;
+    if (
+      this.running &&
+      (update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update")
+    ) {
+      this.turnWorked = true;
+    }
     // Either update can change the config: a mode change moves the `mode` option.
     const tracked =
       update.sessionUpdate === "config_option_update" ||
@@ -664,6 +672,7 @@ export class Bridge {
 
   private async runTurn(turn: QueuedTurn): Promise<void> {
     this.running = turn;
+    this.turnWorked = false;
     this.store.state.turn = turn.turn;
     this.store.state.running = true;
     this.store.state.error = null;
@@ -753,9 +762,9 @@ export class Bridge {
         .join("");
       // A reply is read only from a turn that did nothing else: an agent that ran tools and
       // then says "added retry on 429 responses" has done its work, not hit a limit.
-      const worked = this.store.state.transcript.some(
-        (entry) => entry.turn === turn && entry.role === "tool",
-      );
+      const worked =
+        this.turnWorked ||
+        this.store.state.transcript.some((entry) => entry.turn === turn && entry.role === "tool");
       const limit = turnLimit({
         error: failure,
         reply: stopReason === "cancelled" || worked ? null : reply,

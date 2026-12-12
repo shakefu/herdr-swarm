@@ -64,13 +64,11 @@ export function tableModel(
   option: { value: string; name?: string },
   known: ReadonlySet<string>,
 ): string | null {
-  const last = (text: string): string =>
-    modelKey(text.slice(text.lastIndexOf("/") + 1).replace(/:[a-z]+$/, ""));
-  const value = last(option.value);
-  const name = last(option.name ?? "");
+  const value = modelKey(option.value);
+  const name = modelKey(option.name ?? "");
   for (const key of [value, name]) if (key && known.has(key)) return key;
   for (const key of [name, value]) {
-    if (!/\d/.test(key)) continue;
+    if (!/\d/.test(key) || /^\d+(?:-\d+)?[bmk]$/.test(key)) continue;
     const ending = [...known].filter((model) => model.endsWith(`-${key}`));
     if (ending.length === 1 && ending[0]) return ending[0];
   }

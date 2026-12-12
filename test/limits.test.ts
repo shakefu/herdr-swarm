@@ -66,9 +66,22 @@ describe("limits", () => {
     // A time said to be UTC is UTC whatever zone this machine is in.
     const noon = new Date("2026-12-11T12:00:00Z");
     expect(limitIn("usage limit reached; resets at 3pm UTC", noon)).toEqual({ minutes: 180 });
+    expect(limitIn("Weekly limit reached · resets Dec 11, 3pm UTC", noon)).toEqual({
+      minutes: 180,
+    });
     expect(limitIn("usage limit: try again at Dec 13th, 2026 12:00 AM UTC", noon)).toEqual({
       minutes: 36 * 60,
     });
+    // An explicit-year date already past falls back to the default mark, not next year's week cap.
+    expect(limitIn("usage limit: try again at Dec 10th, 2026 12:00 AM UTC", noon)).toEqual({
+      minutes: 60,
+    });
+    // Millisecond spans and words starting with `m` (like `month`) are not read as minutes.
+    expect(limitIn("Rate limit exceeded. Retry after 500ms", now)).toEqual({ minutes: 1 });
+    expect(limitIn("You've hit your 1 month usage limit", now)).toEqual({ minutes: 60 });
+    // Context, token, memory and turn limits are not spent plans.
+    expect(limitIn("context length limit exceeded", now)).toBeNull();
+    expect(limitIn("max_tokens limit reached", now)).toBeNull();
     expect(limitIn("connection reset by peer", now)).toBeNull();
     expect(limitIn("fake-agent refuses boom", now)).toBeNull();
   });
@@ -86,9 +99,10 @@ describe("limits", () => {
     const work = `I added a rate limit to the client.${" It retries on 429.".repeat(30)}`;
     expect(turnLimit({ reply: work })).toBeNull();
     expect(turnLimit({ error: null, reply: "Done." })).toBeNull();
-    // A short reply about rate limiting is the work, not a notice: only a spent allowance counts.
+    // A short reply about rate limiting or explaining a quota error is the work, not a notice.
     expect(turnLimit({ reply: "Done: added retry on 429 responses." })).toBeNull();
     expect(turnLimit({ reply: "Fixed the rate-limit middleware; tests pass." })).toBeNull();
+    expect(turnLimit({ reply: "The error means quota exceeded on upstream." })).toBeNull();
     expect(turnLimit({ error: "429 Too Many Requests" })).toMatchObject({ minutes: 5 });
   });
 

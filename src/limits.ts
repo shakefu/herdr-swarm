@@ -44,8 +44,12 @@ const MAX_MINUTES = 7 * 24 * 60;
 /** An allowance is spent, said outright. */
 const SPENT =
   /usage[ _]?limit|quota (?:exceeded|exhausted|reached)|exceeded your (?:current )?quota|out of (?:credits|tokens|usage)|insufficient (?:credits?|balance|quota)|credit balance is too low|hit your (?:\w+ )?limit|resource[_ ]exhausted/i;
-/** A limit of some kind was reached: an allowance, unless the text says it is a rate. */
+/** A limit of some kind was reached: an allowance, unless the text says it is a rate or a non-billing cap. */
 const REACHED = /limit (?:reached|exceeded)/i;
+const NON_QUOTA_LIMIT =
+  /\b(?:context(?:[_ -]length|[_ -]window)?|max[_ -]?tokens?|token[_ -](?:count|length)|memory|turn|step|recursion|stack|file|size|length|output|time|timeout)\s+limit\s+(?:reached|exceeded)/i;
+const CONVERSATIONAL_REPLY =
+  /\b(?:the error (?:is|means)|error message|fixed|added|implemented|handles?|handling)\b/i;
 const RATE = /rate[- ]limit|too many requests|\b429\b|overloaded/i;
 
 const UNITS: Record<string, number> = { s: 1 / 60, m: 1, h: 60, d: 24 * 60 };
@@ -64,7 +68,7 @@ function statedMinutes(text: string, now: Date): number | null {
     );
   if (dated) {
     const at = Date.parse(`${dated[1]} ${dated[2]}, ${dated[3]} ${dated[4]}${utc ? " UTC" : ""}`);
-    if (Number.isFinite(at) && at > now.getTime()) return (at - now.getTime()) / MINUTE;
+    return Number.isFinite(at) && at > now.getTime() ? (at - now.getTime()) / MINUTE : null;
   }
   // The same with no year ("resets Dec 15, 9am"): the next such day.
   const day =
@@ -73,14 +77,28 @@ function statedMinutes(text: string, now: Date): number | null {
     );
   if (day) {
     const hour = day[3] ? (Number(day[3]) % 12) + (day[5]?.toLowerCase() === "pm" ? 12 : 0) : 0;
-    for (const year of [now.getFullYear(), now.getFullYear() + 1]) {
-      const at = new Date(`${day[1]} ${day[2]}, ${year}`);
-      at.setHours(hour, Number(day[4] ?? 0), 0, 0);
-      if (Number.isFinite(at.getTime()) && at > now) return (at.getTime() - now.getTime()) / MINUTE;
+    const min = Number(day[4] ?? 0);
+    const pad = (n: number): string => String(n).padStart(2, "0");
+    const baseYear = utc ? now.getUTCFullYear() : now.getFullYear();
+    for (const year of [baseYear, baseYear + 1]) {
+      const at = Date.parse(
+        `${day[1]} ${day[2]}, ${year} ${pad(hour)}:${pad(min)}:00${utc ? " UTC" : ""}`,
+      );
+      if (Number.isFinite(at) && at > now.getTime()) return (at - now.getTime()) / MINUTE;
     }
   }
-  const span = /\b(?:in|after)\s+(\d+(?:\.\d+)?)\s*(s|m|h|d)[a-z]*/i.exec(text);
-  if (span) return Number(span[1]) * (UNITS[(span[2] ?? "m").toLowerCase()] ?? 1);
+  const span =
+    /\b(?:in|after)\s+(\d+(?:\.\d+)?)\s*(ms|msec|milliseconds?|s|sec(?:onds?)?|m|min(?:utes?)?|h|hrs?|hours?|d|days?)\b/i.exec(
+      text,
+    );
+  if (span) {
+    const raw = (span[2] ?? "m").toLowerCase();
+    const unit =
+      raw.startsWith("ms") || raw.startsWith("millisecond")
+        ? 1 / 60_000
+        : (UNITS[raw[0] ?? "m"] ?? 1);
+    return Number(span[1]) * unit;
+  }
   const clock = /\bresets?(?:\s+at)?\s+(\d{1,2})(?::(\d\d))?\s*(am|pm)\b/i.exec(text);
   if (!clock) return null;
   const hour = (Number(clock[1]) % 12) + (clock[3]?.toLowerCase() === "pm" ? 12 : 0);
@@ -97,8 +115,9 @@ function statedMinutes(text: string, now: Date): number | null {
  */
 export function limitIn(text: string, now = new Date()): { minutes: number } | null {
   const rate = RATE.test(text);
+  const reached = REACHED.test(text) && !NON_QUOTA_LIMIT.test(text);
   // "rate limit reached" is a rate limit, five minutes, not an allowance gone for an hour.
-  const spent = SPENT.test(text) || (REACHED.test(text) && !rate);
+  const spent = SPENT.test(text) || (reached && !rate);
   if (!spent && !rate) return null;
   // A reset given as a number: seconds since the epoch after a bar (Claude Code's
   // "usage limit reached|1797000000"), or `retry_after_ms` in an error's data.
@@ -136,8 +155,10 @@ export function turnLimit(
   for (const text of [turn.error, turn.reply]) {
     const message = (text ?? "").trim();
     if (!message || (text === turn.reply && message.length > NOTICE_CHARS)) continue;
-    if (text === turn.reply && !(SPENT.test(message) || REACHED.test(message))) continue;
+    const reached = REACHED.test(message) && !NON_QUOTA_LIMIT.test(message);
+    if (text === turn.reply && !(SPENT.test(message) || reached)) continue;
     if (text === turn.reply && RATE.test(message) && !SPENT.test(message)) continue;
+    if (text === turn.reply && CONVERSATIONAL_REPLY.test(message)) continue;
     const found = limitIn(message, now);
     if (found) return { ...found, message: message.slice(0, NOTICE_CHARS) };
   }

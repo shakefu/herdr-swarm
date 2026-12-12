@@ -350,9 +350,14 @@ export function buildEntries(
     priced((o) => (o.latency ? Math.log10(o.latency) : undefined)),
     { ...offsets, minBenches: 3 },
   );
-  // Of the units the fit placed, and no others: one it left out for too few families would
-  // still enter a resampled fit, and move every other unit's place in it.
-  const spread = errors(new Map([...scores].filter(([unit]) => ability.score.has(unit))), opts);
+  // Of the units and families the fit placed, and no others: one it left out for too few
+  // observations would still enter a resampled fit, or count as a second distinct family.
+  const fitted: Table = new Map(
+    [...scores]
+      .filter(([unit]) => ability.score.has(unit))
+      .map(([unit, row]) => [unit, new Map([...row].filter(([f]) => ability.loading.has(f)))]),
+  );
+  const spread = errors(fitted, opts);
   const units = [...ability.score.keys()];
   // What one result scatters around its unit's ability, over every result there is.
   const misses = [...ability.residual.values()].flatMap((row) => [...row.values()]);
