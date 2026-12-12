@@ -358,10 +358,12 @@ export function buildEntries(
   const misses = [...ability.residual.values()].flatMap((row) => [...row.values()]);
   const scatter = misses.reduce((a, r) => a + r * r, 0) / Math.max(misses.length, 1);
   /**
-   * Two things make an ability unsure, and they add. Which benchmarks were
-   * run: the spread over the resampled fits. And how few: a unit on four
-   * results is pinned no better than four noisy readings allow, however
-   * well those four agree with each other across resamples.
+   * Two things make an ability unsure. Which benchmarks were run: the
+   * spread over the resampled fits. And how few: a unit on four results is
+   * pinned no better than four noisy readings allow, however well those
+   * four agree with each other across resamples. The error is the larger
+   * of the two, not their sum: both measure the same noise in the results,
+   * and summed they came out a third too wide against held-out results.
    */
   const errorOf = (unit: string): number | null => {
     const resampled = spread.get(unit);
@@ -370,7 +372,7 @@ export function buildEntries(
       (a, bench) => a + (ability.loading.get(bench) ?? 1) ** 2,
       0,
     );
-    return Math.sqrt(resampled ** 2 + scatter / Math.max(weight, 1e-9));
+    return Math.max(resampled, Math.sqrt(scatter / Math.max(weight, 1e-9)));
   };
   const against = (fit: typeof cost): number =>
     median(units.flatMap((u) => (fit.score.has(u) ? [fit.score.get(u) ?? 0] : [])));

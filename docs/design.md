@@ -2004,8 +2004,11 @@ picks from it.
 - Error: every ability has a standard error. The fit is run a hundred
   more times on benchmarks drawn with replacement (`--bootstrap`), and
   the spread of a unit's ability over those is how much it depends on
-  which families were run; to that is added what a unit on few results
-  cannot know, the scatter of one result over the unit's summed loadings.
+  which families were run. What a unit on few results cannot know is the
+  scatter of one result over the unit's summed loadings. The error is the
+  larger of the two: summed, they count the same noise twice, and against
+  held-out results (2026-12-11) the sum was 37% too wide, the spread
+  alone 17% too narrow (51% for units on few results), the larger 7% wide.
   A unit is in a round only with two different families drawn: placed by
   one family alone it can land anywhere, and since the scale is set over
   all units, four such rounds in a hundred doubled the error of every
