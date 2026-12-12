@@ -185,7 +185,10 @@ export function distinct(observations: Observation[]): Observation[] {
   });
 }
 
-function table(observations: Observation[], pick: (o: Observation) => number | undefined): Table {
+export function table(
+  observations: Observation[],
+  pick: (o: Observation) => number | undefined,
+): Table {
   const out: Table = new Map();
   for (const o of observations) {
     const value = pick(o);
@@ -206,7 +209,7 @@ function table(observations: Observation[], pick: (o: Observation) => number | u
  * benchmarks it took. A benchmark under `minUnits` models is left out, as
  * it would be from the fit.
  */
-function byFamily(source: Table, scaled: boolean, minUnits: number): Table {
+export function byFamily(source: Table, scaled: boolean, minUnits: number): Table {
   const columns = new Map<string, number[]>();
   for (const row of source.values())
     for (const [bench, value] of row) columns.set(bench, [...(columns.get(bench) ?? []), value]);
@@ -233,7 +236,7 @@ function byFamily(source: Table, scaled: boolean, minUnits: number): Table {
   return out;
 }
 
-const ABILITY = { minUnits: 8, minBenches: 4, scaled: true };
+export const ABILITY = { minUnits: 8, minBenches: 4, scaled: true };
 
 /**
  * The spread of each unit's ability over `opts.bootstrap` fits, each on as
@@ -242,7 +245,7 @@ const ABILITY = { minUnits: 8, minBenches: 4, scaled: true };
  * a round (too few of its families drawn, or one family only) has no value
  * for that round.
  */
-function errors(families: Table, opts: BuildOptions): Map<string, number> {
+export function errors(families: Table, opts: BuildOptions): Map<string, number> {
   const names = [...new Set([...families.values()].flatMap((row) => [...row.keys()]))].sort();
   const random = seeded(opts.seed);
   const draws = new Map<string, number[]>();
