@@ -117,6 +117,7 @@ describe("herdr-swarm mcp in shepherd mode", () => {
         "list",
         "prompt",
         "read",
+        "pick_models",
         "release",
         "remotes",
         "set_config",

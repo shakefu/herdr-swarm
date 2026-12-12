@@ -1,5 +1,5 @@
 import { timingSafeEqual } from "node:crypto";
-import { chmodSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
 /** Small helpers shared across the CLI, the swarm library and the A2A code. */
@@ -106,6 +106,52 @@ export function writePrivateFile(file: string, text: string): void {
   } catch (err) {
     rmSync(tmp, { force: true });
     throw err;
+  }
+}
+
+/**
+ * Run `update`, which reads `file` and writes it back, with no other
+ * process of this tool doing the same to it meanwhile: several bridges of
+ * one agent keep one record, and the second to write would undo the
+ * first. The lock is a folder beside the file; one left by a holder that
+ * died is taken after two seconds. After two more of waiting the update
+ * runs anyway: a lost update is better than a bridge that stops.
+ */
+export function withFileLock<T>(file: string, update: () => T): T {
+  const lock = `${file}.lock`;
+  mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  const pause = new Int32Array(new SharedArrayBuffer(4));
+  let heldIno: number | null = null;
+  const deadline = Date.now() + 4000;
+  while (heldIno === null && Date.now() < deadline) {
+    try {
+      mkdirSync(lock);
+      heldIno = statSync(lock).ino;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
+      try {
+        if (Date.now() - statSync(lock).mtimeMs > 2000) {
+          const stale = `${lock}.${process.pid}.${Date.now()}`;
+          renameSync(lock, stale);
+          rmSync(stale, { recursive: true, force: true });
+        } else {
+          Atomics.wait(pause, 0, 0, 5);
+        }
+      } catch {
+        // Gone or already reclaimed between the calls: try again.
+      }
+    }
+  }
+  try {
+    return update();
+  } finally {
+    if (heldIno !== null) {
+      try {
+        if (statSync(lock).ino === heldIno) rmSync(lock, { recursive: true, force: true });
+      } catch {
+        /* already gone */
+      }
+    }
   }
 }
 

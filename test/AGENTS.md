@@ -105,6 +105,19 @@
   end to end: a git checkout with the GSD marker, a stand-in
   `gsd-tools.cjs` in the sandbox home, `inputBoxArgv` as the member.
 - `stdin`, `state`, `osc`, `registry`, `ctl`, `handlers`, `util`: unit suites.
+- `levels.test.ts`: `src/levels.ts` on a small table and agent records:
+  the model match, the effort set, picks and the listing. The `spawn`
+  tool's `level` and `pick_models` are in `mcp.test.ts`, against a table
+  of the fake agent's models (`HERDR_SWARM_TIERS`).
+- `limits.test.ts`: `src/limits.ts`: the texts read as a limit, the
+  reset times, the marks in a temp `HOME`. The bridge writing and
+  clearing a mark is in `bridge.test.ts`, picks skipping one in
+  `mcp.test.ts`.
+- `tiers.test.ts`: `src/tiers`: model and lab keys, the factor fit on
+  tables with holes, errors wider on fewer results, benchmark families, cost per passed
+  task, similarity, picks by level on a
+  hand-made table with a seeded stream, and the twelve parsers on inline
+  samples. No network.
 - `paths.test.ts`: `ensureNodeOnPath` against shell scripts named `node`
   in temp dirs: one that starts, one that aborts.
 - `mcp-env.test.ts`: every `HERDR_SWARM_*` variable the source reads is

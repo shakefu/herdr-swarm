@@ -19,7 +19,8 @@ import {
   type SessionUpdate,
 } from "@agentclientprotocol/sdk";
 
-import { writeAgentCache } from "./agents.ts";
+import { recordModelEfforts, writeAgentCache } from "./agents.ts";
+import { clearLimited, markLimited, turnLimit } from "./limits.ts";
 import { Golden, liveGoldenActs } from "./gsd/golden.ts";
 import { nodeRunner } from "./gsd/io.ts";
 import { makeBackend, specSummary, type TriageBackend } from "./gsd/triage.ts";
@@ -106,6 +107,7 @@ const MCP_ENV_KEYS = [
   "HERDR_SWARM_CONFIG",
   "HERDR_SWARM_REMOTES",
   "HERDR_SWARM_ORIGIN",
+  "HERDR_SWARM_TIERS",
   "XDG_CONFIG_HOME",
 ];
 
@@ -132,7 +134,9 @@ export function swarmMcpServer(
   const vars: { name: string; value: string }[] = [];
   for (const name of MCP_ENV_KEYS) {
     const value = env[name];
-    if (value !== undefined && value !== "") vars.push({ name, value });
+    if (value === undefined || value === "") continue;
+    // The server starts in the agent's folder, not this one: a relative file would be another file.
+    vars.push({ name, value: name === "HERDR_SWARM_TIERS" ? path.resolve(value) : value });
   }
   vars.push({ name: "HERDR_SWARM_PARENT_PORT", value: String(port) });
   if (toolTimeoutSeconds !== undefined && toolTimeoutSeconds > 0) {
@@ -217,6 +221,10 @@ export class Bridge {
   private queue: QueuedTurn[] = [];
   private nextTurn = 1;
   private running: QueuedTurn | null = null;
+  /** true once a turn has produced anything: only a session's first output-less turn is an error. */
+  private answered = false;
+  /** true once the running turn has seen a tool call, even if long thoughts later evict it. */
+  private turnWorked = false;
   /** A shepherd's rules went out with its first prompt. */
   private rulesSent = false;
   private pending = new Map<string, PendingPermission>();
@@ -499,6 +507,7 @@ export class Bridge {
 
     // The model first: the efforts an agent offers can depend on it.
     await this.startOption(sessionId, "model", this.opts.model);
+    this.noteEfforts();
     await this.startOption(sessionId, "effort", this.opts.effort);
 
     const wanted =
@@ -523,6 +532,7 @@ export class Bridge {
       this.store.state.toolCalls = replayed.state.toolCalls;
       this.store.state.plan = replayed.state.plan;
       if (replayed.state.commands.length) this.store.state.commands = replayed.state.commands;
+      this.answered = true;
       this.nextTurn = this.store.state.turn + 1;
       // Tasks and PTY input queued before loading finished belong after the replay.
       for (const queued of this.queue) queued.turn = this.nextTurn++;
@@ -597,7 +607,17 @@ export class Bridge {
     );
     this.store.setConfig(res.configOptions);
     this.server.broadcast("config", { config: this.store.state.config });
+    this.noteEfforts();
     return this.store.state.config;
+  }
+
+  /** Record the efforts the agent offers on the model it is now on, for picks made before a session. */
+  private noteEfforts(): void {
+    try {
+      recordModelEfforts(this.app, this.store.state.config);
+    } catch {
+      /* the record is a convenience: the session does not depend on it */
+    }
   }
 
   private onUpdate(update: SessionUpdate, sessionId: string): void {
@@ -643,6 +663,12 @@ export class Bridge {
       this.beginAgentTurn();
     }
     const turn = this.running?.turn ?? this.store.state.turn;
+    if (
+      this.running &&
+      (update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update")
+    ) {
+      this.turnWorked = true;
+    }
     // Either update can change the config: a mode change moves the `mode` option.
     const tracked =
       update.sessionUpdate === "config_option_update" ||
@@ -652,6 +678,7 @@ export class Bridge {
     this.server.broadcast("update", { sessionId, update });
     if (tracked && JSON.stringify(this.store.state.config) !== before) {
       this.server.broadcast("config", { config: this.store.state.config });
+      this.noteEfforts();
     }
     if (printed !== null) {
       if (update.sessionUpdate === "agent_message_chunk") {
@@ -738,12 +765,12 @@ export class Bridge {
     this.agentTurnTimer.unref();
   }
 
-  private endAgentTurn(stopReason: string): void {
+  private endAgentTurn(stopReason: string, failure: string | null = null): void {
     const running = this.running;
     if (running?.source !== "agent") return;
     if (this.agentTurnTimer) clearTimeout(this.agentTurnTimer);
     this.agentTurnTimer = null;
-    this.endTurn(running, stopReason);
+    this.endTurn(running, stopReason, failure);
   }
 
   private async onPermission(
@@ -874,6 +901,7 @@ export class Bridge {
   private async runTurn(turn: QueuedTurn): Promise<void> {
     this.beginTurn(turn);
     let stopReason: string;
+    let failure: string | null = null;
     try {
       const res = await this.conn!.agent.request(methods.agent.session.prompt, {
         sessionId: this.sessionId!,
@@ -883,14 +911,18 @@ export class Bridge {
     } catch (err) {
       stopReason = "error";
       this.store.state.error = errorMessage(err);
+      // An ACP error is often "Internal error" with what the agent said in its data.
+      const data = (err as { data?: unknown } | null)?.data;
+      failure = `${errorMessage(err)}${data === undefined ? "" : ` ${typeof data === "string" ? data : JSON.stringify(data)}`}`;
     }
-    this.endTurn(turn, stopReason);
+    this.endTurn(turn, stopReason, failure);
   }
 
   /** A turn starts: a prompt's, or one the agent runs by itself (`source: "agent"`). */
   private beginTurn(turn: QueuedTurn): void {
     if (turn.source !== "agent") this.clearAgentTurnDrain();
     this.running = turn;
+    this.turnWorked = false;
     this.store.state.turn = turn.turn;
     this.store.state.running = true;
     this.store.state.error = null;
@@ -908,7 +940,20 @@ export class Bridge {
     });
   }
 
-  private endTurn(turn: QueuedTurn, stopReason: string): void {
+  private endTurn(turn: QueuedTurn, stopReason: string, failure: string | null = null): void {
+    // A first turn that ends well with nothing in it is an agent that could not work (a dead
+    // key ends a turn this way), and "done" would hide it from whoever waits on this terminal.
+    const produced = this.store.state.transcript.some(
+      (entry) => entry.turn === turn.turn && entry.role !== "user",
+    );
+    if (produced) this.answered = true;
+    else if (stopReason === "end_turn" && !this.answered && turn.source !== "agent") {
+      stopReason = "error";
+      this.store.state.error =
+        "the agent ended its first turn with no reply and no tool call: check that it is signed in and its key is valid";
+    }
+    this.noteLimit(turn.turn, stopReason, failure);
+
     this.cancelPending();
     this.running = null;
     this.store.state.running = false;
@@ -938,6 +983,41 @@ export class Bridge {
     } else if (this.shepherd) this.reportShepherdTurnEnd(end);
     else this.report(end);
     this.pump();
+  }
+
+  /**
+   * Record that this agent is out of tokens when the turn ran into its
+   * limit, so a pick by level goes elsewhere until the mark ends; a turn
+   * that went through takes the mark away. Never in the way of the turn.
+   */
+  private noteLimit(turn: number, stopReason: string, failure: string | null): void {
+    try {
+      const current = findConfigOption(this.store.state.config, "model")?.current;
+      const model = typeof current === "string" ? current : null;
+      const reply = this.store.state.transcript
+        .filter((entry) => entry.turn === turn && entry.role === "agent")
+        .map((entry) => entry.text)
+        .join("");
+      // A reply is read only from a turn that did nothing else: an agent that ran tools and
+      // then says "added retry on 429 responses" has done its work, not hit a limit.
+      const worked =
+        this.turnWorked ||
+        this.store.state.transcript.some((entry) => entry.turn === turn && entry.role === "tool");
+      const limit = turnLimit({
+        error: failure,
+        reply: stopReason === "cancelled" || worked ? null : reply,
+      });
+      if (limit) {
+        const mark = markLimited(this.app, model, limit.minutes, limit.message);
+        const until = new Date(mark.until).toISOString().slice(0, 16).replace("T", " ");
+        const note = `${this.app}${mark.scope ? ` (${mark.scope})` : ""} is out of tokens or rate limited: left out of picks by level until ${until} UTC`;
+        if (stopReason === "error")
+          this.store.state.error = `${this.store.state.error ?? limit.message} [${note}]`;
+        this.line(`herdr-swarm: ${note}`, STYLE.dim);
+      } else if (stopReason === "end_turn" && (reply || worked)) clearLimited(this.app, model);
+    } catch {
+      /* the mark is a convenience: the turn does not depend on it */
+    }
   }
 
   private async cancel(): Promise<void> {
@@ -1530,7 +1610,7 @@ export class Bridge {
     this.store.state.error = reason;
     this.clearAgentTurnDrain();
     this.cancelPending();
-    this.endAgentTurn("error");
+    this.endAgentTurn("error", reason);
     this.conn?.close(new Error(reason));
     await settle(() => this.running === null, 500);
     this.report({ state: "error", msg: reason });

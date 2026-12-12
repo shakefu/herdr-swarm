@@ -40,12 +40,14 @@ describe("the MCP server's environment", () => {
     for (const name of readdirSync(SRC, { recursive: true, encoding: "utf8" })) {
       if (!name.endsWith(".ts")) continue;
       const text = readFileSync(path.join(SRC, name), "utf8");
-      for (const m of text.matchAll(/env\.(HERDR_SWARM_[A-Z_]+)/g)) read.add(m[1]!);
+      // Both ways of reading one: `env.NAME` and `env["NAME"]`.
+      for (const m of text.matchAll(/env(?:\.|\[")(HERDR_SWARM_[A-Z_]+)/g)) read.add(m[1]!);
     }
     const all = Object.fromEntries([...read].map((name) => [name, "x"]));
     const passed = new Set(swarmMcpServer(1, all).env.map((v) => v.name));
     const missing = [...read].filter((name) => !passed.has(name) && !NOT_THE_SERVERS.has(name));
     expect(missing).toEqual([]);
     expect(read.has("HERDR_SWARM_REMOTES")).toBe(true);
+    expect(read.has("HERDR_SWARM_TIERS")).toBe(true);
   });
 });

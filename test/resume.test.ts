@@ -184,4 +184,29 @@ describe("native ACP history", () => {
       expect(() => readFileSync(file)).toThrow();
     }
   });
+
+  it("refuses --level with --resume, and allows a silent turn after history replay", async () => {
+    await expect(
+      exec(
+        process.execPath,
+        [CLI, "spawn", "fake", "--level", "standard", "--resume", "fake-session-1"],
+        { env: sb.env, timeout: 10_000 },
+      ),
+    ).rejects.toMatchObject({
+      stderr: expect.stringContaining("--level cannot be combined with --resume"),
+    });
+
+    bridge = await startBridge(sb, ["--resume", "fake-session-1", "--permissions", "parent"], {
+      FAKE_SILENT_ON: "quiet",
+    });
+    const { c } = await connectBridge(bridge);
+    await c.call("prompt", { text: "quiet" });
+    await c.notification("turn.end", (p: { turn: number }) => p.turn === 3);
+    const after = (await c.call("state")) as State;
+    expect(after.lastStopReason).toBe("end_turn");
+    expect(after.error).toBeNull();
+    await c.call("close");
+    c.end();
+    await bridge.exited;
+  });
 });

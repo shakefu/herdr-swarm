@@ -1,0 +1,81 @@
+name: Model table
+
+# Rebuilds data/tiers.json from the benchmark sources once a week and opens a
+# pull request with it. The table is built into the bundle, so a merge is
+# what puts new models and results in front of `spawn --level`.
+on:
+  schedule:
+    - cron: "17 14 * * 2"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: tiers
+  cancel-in-progress: false
+
+jobs:
+  rebuild:
+    name: Rebuild the model table
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+
+      - name: Rebuild
+        # --strict: a source that reads fewer files than the committed table was built from
+        # fails the run and leaves the table as it is.
+        run: script/tiers --strict
+
+      - name: Test
+        run: script/test test/tiers.test.ts test/levels.test.ts
+
+      - name: Open a pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # The date in the file changes every run: what counts is the entries, method bars and sources.
+          branch="chore/model-table"
+          git show HEAD:data/tiers.json > /tmp/before.json
+          if node -e '
+            const read = (file) => {
+              const { method, entries, similarity, sources } = JSON.parse(require("fs").readFileSync(file, "utf8"));
+              return JSON.stringify({
+                method: { floor: method.floor, step: method.step, maxError: method.maxError },
+                entries,
+                similarity,
+                sources,
+              });
+            };
+            process.exit(read("/tmp/before.json") === read("data/tiers.json") ? 0 : 1);
+          '; then
+            echo "no change"
+            stale="$(gh pr list --head "$branch" --state open --json number --jq '.[0].number // empty')"
+            if [ -n "$stale" ]; then
+              gh pr close "$stale" --comment "Closing: latest rebuild matches main."
+            fi
+            exit 0
+          fi
+          # One branch, so a rebuild updates the pull request that is open and does not open another.
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -C "$branch"
+          git add data/tiers.json
+          git commit -m "chore(tiers): rebuild the model table"
+          git push --force -u origin "$branch"
+          # Open only: a merged or closed one on this branch is last time's.
+          open="$(gh pr list --head "$branch" --state open --json number --jq length)"
+          [ "$open" != "0" ] ||
+            gh pr create --base main --title "chore(tiers): rebuild the model table" \
+              --body "The weekly rebuild of \`data/tiers.json\` from the benchmark sources (\`script/tiers --strict\`). CI does not run on a pull request opened by this workflow's token: close and reopen it to start the checks."

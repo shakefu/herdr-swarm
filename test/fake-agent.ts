@@ -11,7 +11,8 @@
  * FAKE_NO_CONFIG=1 offers no configOptions (session/set_config_option then
  * fails); FAKE_CONFIG_FAIL=<value> fails session/set_config_option for that
  * value; FAKE_CONFIG_UPDATE_ON=<text> switches the model to `large` and
- * sends a config_option_update when a prompt contains that text.
+ * sends a config_option_update when a prompt contains that text;
+ * FAKE_SILENT_ON=<text> ends such a turn at once with no update at all.
  *
  * FAKE_SESSION_MODELS=1 lists models the way Hermes Agent does: ACP session
  * models (`zai:glm-5.2` current, `zai:glm-5.3`) and `session/set_model`,
@@ -271,6 +272,9 @@ const app = agent({ name: "fake-agent" })
     if (process.env.FAKE_EXIT_ON && text.includes(process.env.FAKE_EXIT_ON)) {
       process.stderr.write("fake-agent: exiting on request\n");
       process.exit(3);
+    }
+    if (process.env.FAKE_SILENT_ON && text.includes(process.env.FAKE_SILENT_ON)) {
+      return { stopReason: "end_turn" };
     }
     cancel = new AbortController();
     const signal = cancel.signal;

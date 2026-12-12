@@ -172,8 +172,7 @@ those two meta tools unless a server lists them in `alwaysDirectTools`,
 which the bridge does not set. Its `mode` option holds `build` and
 `plan`, neither a bypass, so the entry has no `bypassMode`; a tool call
 gets the MCP SDK's 60 s (its per-server `timeout` and
-`experimental.mcp_timeout` are unset by default), so `mcpToolTimeout` is
-60. After each completed tool call it re-sends the call's `tool_call`
+`experimental.mcp_timeout` are unset by default), so `mcpToolTimeout` is 60. After each completed tool call it re-sends the call's `tool_call`
 and completed update; the bridge takes a `tool_call` for an id it knows
 as that same call, with no second transcript entry or PTY line.
 
@@ -320,6 +319,7 @@ exposes no body (`hc templates` lists name, description and command), so
 the swarm checks that hc lists the template without an error, then reads
 the file itself. Only a bridge template (`herdr-swarm run <agent> ...`)
 qualifies. Its bridge flags merge under `spawn`'s:
+
 - A value flag given to `spawn` wins: `--permissions`, `--model`,
   `--effort`, `--triage`.
 - The template's `--shepherd`, `--gsd` and `--golden` stay on. `spawn` can
@@ -1416,12 +1416,12 @@ plain `--shepherd` or `--gsd` does, with the never-auto gates kept.
 What it does, for a TUI member of this machine in a GSD project
 (`src/gsd/golden.ts`, `Golden.next`):
 
-| The rules say | Golden mode |
-|---|---|
-| advance (a `done`) | `/clear` (before every command, D13), wait for `idle`, then the command, both through `sendCommand` |
-| a question menu (a `blocked` with kind `question`) | `answerMenu`: the recommended option, every discussion area, GSD's "move on" flow options, Submit |
-| a prose question at turn end offering a "(Recommended)" option | `Go with the recommended option.` as a message, only into an empty input box |
-| hold, inbox, triage, a gate, a cap | nothing: the event reaches the agent as with `--gsd` |
+| The rules say                                                  | Golden mode                                                                                         |
+| -------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| advance (a `done`)                                             | `/clear` (before every command, D13), wait for `idle`, then the command, both through `sendCommand` |
+| a question menu (a `blocked` with kind `question`)             | `answerMenu`: the recommended option, every discussion area, GSD's "move on" flow options, Submit   |
+| a prose question at turn end offering a "(Recommended)" option | `Go with the recommended option.` as a message, only into an empty input box                        |
+| hold, inbox, triage, a gate, a cap                             | nothing: the event reaches the agent as with `--gsd`                                                |
 
 What it did goes on the suggestion as `handled` and from there on the
 event (`SwarmEvent.handled`). Such an event is a note: the bridge keeps
@@ -1533,6 +1533,7 @@ socket closed, and nothing is typed. The scrub is a list of patterns,
 best effort; the README says what leaves the machine.
 
 The backends are named by a spec, backend-neutral (D5):
+
 - `fm:ondevice` and `fm:pcc`: Shepherd.app's Foundation Models service on
   its Unix socket, `~/.local/state/shepherd/fm.sock` (shepherd DESIGN
   §7i): one JSON line `{model, prompt}` in, one `{ok, verdict}` out.
@@ -1542,10 +1543,10 @@ The backends are named by a spec, backend-neutral (D5):
   verdict (a local model, Hermes, a test double). The argv is split on
   spaces, with no quoting; a wrapper script carries anything more.
 - `a>b`: try `a`, then `b` when `a` fails (D7, D9).
-A bad spec fails at start. Not ported: D10's second-model confirmation of
-`routine_continue`, which only gated shepherd's auto-reply to triaged
-questions; nothing here replies on a class. Hermes and the local HTTP
-backends are `cmd:` programs here rather than built in.
+  A bad spec fails at start. Not ported: D10's second-model confirmation of
+  `routine_continue`, which only gated shepherd's auto-reply to triaged
+  questions; nothing here replies on a class. Hermes and the local HTTP
+  backends are `cmd:` programs here rather than built in.
 
 The S2 re-check (#41, shakefu's option (a)). A member the sibling guard
 holds is asked again on its own: at the sibling's quiet time
@@ -1655,29 +1656,29 @@ reasons survive the daemon. Each row is the decision as shepherd made it,
 then where it stands in herdr-swarm. Owner rulings are marked; the rest
 were the agents' calls.
 
-| ID | Shepherd's decision | In herdr-swarm |
-|---|---|---|
-| D1 | Opt-in one terminal at a time, through the label `shepherd=auto`; no space-wide or global default (owner). | Superseded by membership: a shepherd's children and the terminals it adopts (`herdr.swarm.shepherd`), each by an explicit act. `shepherd=auto` stays the Python daemon's claim, refused here ("One supervisor per terminal"), until step 4 retires it. |
-| D2 | GSD Core: clear context when `current_phase` changes; plans in one phase keep it (owner). | Ported: `wantsClear` (`src/gsd/next.ts`). Under `--golden`, D13 clears before every command instead. |
-| D3 | GSD Path: no clear by default; the §7a experiment decides (owner). | Ported: the `shepherd.path_clear` label arms A (never, the default), B (phase change), C (always). |
-| D4, D4a | Triage by Hermes Agent, pinned to z.ai's latest flash model (owner). | Superseded by D7/D9 there; here any program is a `cmd:` backend of `--triage`, Hermes included. |
-| D5 | Local-model triage grows during development, behind a backend-neutral interface (owner). | Ported: `--triage` takes a spec (`fm:`, `cmd:`, chains), `src/gsd/triage.ts`. |
-| D6 | The Path clear experiment runs on `qbsilencer` (owner). | Shepherd's own experiment; nothing here. |
-| D7, D9 | Triage chain: Apple on-device Foundation Models, then Private Cloud Compute, then Hermes (owner). | Ported as specs: `fm:ondevice>fm:pcc>cmd:...` over Shepherd.app's `fm.sock`; golden mode's veto asks it ("Triage"). |
-| D8 | A native macOS menu-bar app, "Shepherd", beside the daemon (owner). | Step 3: Shepherd.app becomes a client of the bridge socket (`State.shepherd`, `shepherd.*`), checking `hello`'s `protocol`. The `mods/shepherd` console is the Herdr-side counterpart. |
-| D10 | A `routine_continue` verdict needs a second model to agree; disagreement takes the cautious class; greedy decoding. | Not needed yet: nothing here replies on a class, and the veto acts on the cautious classes only. Kept as the bar (step 4: routine_continue precision ≥ 0.95, no prod or destructive item called routine) for any reply on a class later. |
-| D11 | Repos: `christmas-island/shepherd` (dev) and `solidsystems/shepherd` (prod mirror) (owner). | The port lives here; the shepherd repos take only the claim fixes (D14 and after) until the daemon is retired. |
-| D12 | Track spaces, tabs and checkouts, not single terminals; rulings S1–S6 (owner asked; the rules were the agents'). | In part: S1, S2 and S4 below. |
-| D13 | The golden path: the recommended option, every discussion area, Submit; "Go with the recommended option." to a prose question offering one; `/clear` before every command; never-auto areas, triage vetoes, the sibling guard and the branch pin still apply (owner). | `--golden` on a `--gsd` shepherd ("Golden mode"), without the triage veto. `answer_menu` is the same answerer for any agent. |
-| D13a | When golden mode won't answer, say so: `wont_answer`, the question, the reason, what was already answered; partial answers are fine (owner). | Ported: a menu golden mode stopped on reaches the agent as `inbox`, rule `golden-menu-stopped`, with what it answered so far; the rules tell the agent to tell the user. |
-| D13b | A multi-select that picks which areas to discuss is exempt from the never-auto check (owner). | Ported: `isDiscussionMenu`. Extended by #27: GSD discuss's own flow menus get the option that moves on ("The menu answerer"). |
-| D14 | One supervisor per terminal with herdr-swarm; `optin` refuses what herdr-swarm holds, `t5@<origin>` labels included. | The other half lives here: "One supervisor per terminal". |
-| S1 | The checkout (git toplevel) is the unit of coordination; the herdr space the unit of display. | Ported: `Workspace` (`src/gsd/space.ts`) groups by checkout. |
-| S2 | Sibling guard: hold while another agent session on the checkout is working, blocked, or changed in the last 10 minutes; re-checked when the sibling changes and when its window ends. | Applied under `--golden`, with the re-check: at the sibling's quiet time, or every minute while it is busy; what it finds goes out as a `note` event (#41). |
-| S3 | `optin` shows the checkout and its sessions, and refuses a second driver on one checkout, or an active sibling without `--shared-checkout`. | Warns: `adopt` answers `sharedCheckout` when other members of the shepherd work in the same checkout (#42); it never refuses. Under `--golden` S2 holds them. |
-| S4 | Branch pin: `optin` records `shepherd.branch`; a later branch goes to the inbox until `optin` again. | Under `--golden`: the branch golden mode first saw, in memory, forgotten when the member leaves (release and adopt accepts a new one). No label, since the daemon reads `shepherd.branch` as its own pin. |
-| S5 | Watched spaces: a question in a non-opted agent of a space with an opted-in terminal is reported, never answered. | Not ported: a shepherd sees its members only. |
-| S6 | `shepherd spaces`: every space tab by tab, with checkout, branch and holds. | Not ported; the console shows the members, their holds (`held`) and status. |
+| ID      | Shepherd's decision                                                                                                                                                                                                                                                   | In herdr-swarm                                                                                                                                                                                                                                         |
+| ------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| D1      | Opt-in one terminal at a time, through the label `shepherd=auto`; no space-wide or global default (owner).                                                                                                                                                            | Superseded by membership: a shepherd's children and the terminals it adopts (`herdr.swarm.shepherd`), each by an explicit act. `shepherd=auto` stays the Python daemon's claim, refused here ("One supervisor per terminal"), until step 4 retires it. |
+| D2      | GSD Core: clear context when `current_phase` changes; plans in one phase keep it (owner).                                                                                                                                                                             | Ported: `wantsClear` (`src/gsd/next.ts`). Under `--golden`, D13 clears before every command instead.                                                                                                                                                   |
+| D3      | GSD Path: no clear by default; the §7a experiment decides (owner).                                                                                                                                                                                                    | Ported: the `shepherd.path_clear` label arms A (never, the default), B (phase change), C (always).                                                                                                                                                     |
+| D4, D4a | Triage by Hermes Agent, pinned to z.ai's latest flash model (owner).                                                                                                                                                                                                  | Superseded by D7/D9 there; here any program is a `cmd:` backend of `--triage`, Hermes included.                                                                                                                                                        |
+| D5      | Local-model triage grows during development, behind a backend-neutral interface (owner).                                                                                                                                                                              | Ported: `--triage` takes a spec (`fm:`, `cmd:`, chains), `src/gsd/triage.ts`.                                                                                                                                                                          |
+| D6      | The Path clear experiment runs on `qbsilencer` (owner).                                                                                                                                                                                                               | Shepherd's own experiment; nothing here.                                                                                                                                                                                                               |
+| D7, D9  | Triage chain: Apple on-device Foundation Models, then Private Cloud Compute, then Hermes (owner).                                                                                                                                                                     | Ported as specs: `fm:ondevice>fm:pcc>cmd:...` over Shepherd.app's `fm.sock`; golden mode's veto asks it ("Triage").                                                                                                                                    |
+| D8      | A native macOS menu-bar app, "Shepherd", beside the daemon (owner).                                                                                                                                                                                                   | Step 3: Shepherd.app becomes a client of the bridge socket (`State.shepherd`, `shepherd.*`), checking `hello`'s `protocol`. The `mods/shepherd` console is the Herdr-side counterpart.                                                                 |
+| D10     | A `routine_continue` verdict needs a second model to agree; disagreement takes the cautious class; greedy decoding.                                                                                                                                                   | Not needed yet: nothing here replies on a class, and the veto acts on the cautious classes only. Kept as the bar (step 4: routine_continue precision ≥ 0.95, no prod or destructive item called routine) for any reply on a class later.               |
+| D11     | Repos: `christmas-island/shepherd` (dev) and `solidsystems/shepherd` (prod mirror) (owner).                                                                                                                                                                           | The port lives here; the shepherd repos take only the claim fixes (D14 and after) until the daemon is retired.                                                                                                                                         |
+| D12     | Track spaces, tabs and checkouts, not single terminals; rulings S1–S6 (owner asked; the rules were the agents').                                                                                                                                                      | In part: S1, S2 and S4 below.                                                                                                                                                                                                                          |
+| D13     | The golden path: the recommended option, every discussion area, Submit; "Go with the recommended option." to a prose question offering one; `/clear` before every command; never-auto areas, triage vetoes, the sibling guard and the branch pin still apply (owner). | `--golden` on a `--gsd` shepherd ("Golden mode"), without the triage veto. `answer_menu` is the same answerer for any agent.                                                                                                                           |
+| D13a    | When golden mode won't answer, say so: `wont_answer`, the question, the reason, what was already answered; partial answers are fine (owner).                                                                                                                          | Ported: a menu golden mode stopped on reaches the agent as `inbox`, rule `golden-menu-stopped`, with what it answered so far; the rules tell the agent to tell the user.                                                                               |
+| D13b    | A multi-select that picks which areas to discuss is exempt from the never-auto check (owner).                                                                                                                                                                         | Ported: `isDiscussionMenu`. Extended by #27: GSD discuss's own flow menus get the option that moves on ("The menu answerer").                                                                                                                          |
+| D14     | One supervisor per terminal with herdr-swarm; `optin` refuses what herdr-swarm holds, `t5@<origin>` labels included.                                                                                                                                                  | The other half lives here: "One supervisor per terminal".                                                                                                                                                                                              |
+| S1      | The checkout (git toplevel) is the unit of coordination; the herdr space the unit of display.                                                                                                                                                                         | Ported: `Workspace` (`src/gsd/space.ts`) groups by checkout.                                                                                                                                                                                           |
+| S2      | Sibling guard: hold while another agent session on the checkout is working, blocked, or changed in the last 10 minutes; re-checked when the sibling changes and when its window ends.                                                                                 | Applied under `--golden`, with the re-check: at the sibling's quiet time, or every minute while it is busy; what it finds goes out as a `note` event (#41).                                                                                            |
+| S3      | `optin` shows the checkout and its sessions, and refuses a second driver on one checkout, or an active sibling without `--shared-checkout`.                                                                                                                           | Warns: `adopt` answers `sharedCheckout` when other members of the shepherd work in the same checkout (#42); it never refuses. Under `--golden` S2 holds them.                                                                                          |
+| S4      | Branch pin: `optin` records `shepherd.branch`; a later branch goes to the inbox until `optin` again.                                                                                                                                                                  | Under `--golden`: the branch golden mode first saw, in memory, forgotten when the member leaves (release and adopt accepts a new one). No label, since the daemon reads `shepherd.branch` as its own pin.                                              |
+| S5      | Watched spaces: a question in a non-opted agent of a space with an opted-in terminal is reported, never answered.                                                                                                                                                     | Not ported: a shepherd sees its members only.                                                                                                                                                                                                          |
+| S6      | `shepherd spaces`: every space tab by tab, with checkout, branch and holds.                                                                                                                                                                                           | Not ported; the console shows the members, their holds (`held`) and status.                                                                                                                                                                            |
 
 Still open from this log: S5, and D10's confirmation for a reply on a
 class, should one ever be added. None of
@@ -1892,6 +1893,402 @@ opus`), and nothing can change it from outside afterwards; A2A exposes
   with a template and says why, and `config` refuses a terminal that is
   not a bridge.
 
+## Model selection
+
+A caller that picks `--model` has to know which models each agent offers
+and how good each is this month. A level says what the work needs instead:
+`frontier` is the best model there is, `strong`, `standard` and `cheap`
+are bars under it down to the weakest model still worth running as a
+coding agent, and any agent that offers a model at the level will do. That
+also lets the same request land on whichever subscription still has
+tokens. `data/tiers.json` is the table a level is resolved against; it is
+generated, committed, and rebuilt by `script/tiers`. `src/tiers/select.ts`
+picks from it.
+
+### The table
+
+- The unit is a model at an effort (`gpt-6-2-astra|low`), not a model:
+  the same model spans a wide range across its efforts, at very different
+  cost. The effort is `unknown` where a source does not state it, which
+  in practice is the model's default.
+- Sources (`src/tiers/sources.ts`), twelve, each fetched whole into
+  `.cache/tiers` and parsed from there:
+  - Epoch AI's Benchmarking Hub: a ZIP of one CSV per benchmark, keyed
+    `<model>_<effort>`. CC BY 4.0.
+  - Vals AI: no export; each benchmark page carries its table as an Astro
+    island's props, with cost and latency per test. CC BY 4.0.
+  - BenchLM: JSON of results other people published, one per model with
+    no effort stated; and its page per model, for the tables of a
+    benchmark its publisher ran at several efforts, with the cost at
+    each (FrontierCode 2.0, ARC-AGI, Bug Hunt Bench and ten more, for
+    49 models on 2026-12-11). The pages do not say what effort the
+    other results ran at: 43 of 7,834 rows do, in a note. CC BY-NC 4.0, so `data/tiers.json` is not for
+    commercial use while it is a source; taking it out is one entry in
+    `SOURCES`.
+  - Terminal-Bench's leaderboard page (rows per agent, model and effort,
+    with dollars and seconds per trial) and LiveBench (scores per
+    category, and seconds in model calls per task).
+  - Arena, from its Hugging Face dataset: ratings from people's votes
+    (text by nine categories, web development) and measures from real
+    agent sessions (task outcome, bash reliability, steerability, tool
+    hallucination). CC BY 4.0.
+  - SWE-rebench: issues newer than the models, so none can have seen
+    them; with the dollars of a task.
+  - OpenRouter's export of its own runs of two benchmarks through each
+    provider, with dollars and seconds. CC BY 4.0.
+  - tau-bench's public submissions: keeping to a policy over tools with
+    a simulated customer, with the effort stated.
+  - Vectara's hallucination leaderboard (Apache-2.0), Lech Mazur's
+    writing ratings and SimpleBench: one table each, of things the rest
+    do not measure.
+
+  The others state no licence. A result is a share or a percentage, or
+  marked `raw` (a rating or an index, higher better), which is compared
+  within its benchmark as it is and is never a pass rate. A page or file
+  that changes shape yields nothing; a source that cannot be fetched is
+  reported and skipped; and the build fails under fifty entries rather
+  than write a thin table. A refresh removes the files of a source that
+  the source no longer lists (an Epoch benchmark, a Vals page, a BenchLM
+  model page, a tau-bench submission): the cache is what the build reads,
+  and a dropped benchmark must not be fitted from last month's file.
+  An index that lists nothing, or an archive with no files, is a fetch
+  that failed and leaves the cache alone; so does a JSON file that does
+  not parse, and one of a pair without the other. A source whose cache
+  cannot be read is skipped and said, not a crash. The cache folder is
+  made first: on a new checkout Epoch, the first source, had nowhere to
+  write and was dropped, which is every run of the weekly workflow.
+  Epoch's `benchmark_metadata.csv` names each file's headline column;
+  twenty files, GPQA Diamond and SWE-bench Verified among them, keep it
+  under a header that was not read at first.
+
+- Unstated efforts (`efforts.ts`): most rows name no effort, and "default"
+  is three things: the level an API uses when a request sets none, the
+  level a vendor's agent starts at, and the level a person last picked
+  there (Claude Code saves one per model, Codex one for all). They
+  differ: Fable 5.2 is `high` at the API and `medium` in Claude Code. A
+  hand-kept table gives each documented model its API level and its
+  highest, and a row with no effort is given the one its source ran at,
+  where the source says: Vals runs at the highest setting (Gemini with
+  none set), except a model it lists a second time with an effort on its
+  name (`muse_spark_1_3_max`), which is that model at that effort and
+  shows the plain row was not the top run. LiveBench states the effort of
+  each model in its page's script (all 68 on 2026-12-11, 49 at `max`),
+  which is read; its CSV ids are bare, and pinning them to the API's
+  level, as was done first, was wrong for every one. OpenRouter's
+  leaderboard export has no effort field and its harness defaults to
+  `high` but takes one per run, so its rows stay `unknown`. The other
+  sources do not say, BenchLM above all: three quarters of results on
+  2026-12-11. The table also lists what is not a model
+  (Sakana's Fugu calls other vendors' models), which is left out.
+- A pick must always set an effort: an agent asked for its default gives
+  whatever was last saved in it.
+- Names: `modelKey` gives one spelling across sources (lower case, no
+  vendor prefix, `.` and `_` as `-`, no snapshot date). A four-digit tail
+  is a snapshot only when it reads as a month and a day
+  (`deepseek-v4-pro-0813`); Mistral's `-2604` and `-2508` are a year and
+  a month and two releases. A Claude named without its family ("Opus
+  5.5", on Terminal-Bench) is given it. `-max` is the end of some
+  models' own names (`qwen4-max`, `gpt-5.1-codex-max`) and is not read
+  as an effort there; "(Thinking)" in brackets is the `-thinking` the
+  other sources write. Where a source lists one model,
+  effort and benchmark twice (a snapshot beside the plain name), the mean
+  counts (`distinct`), for the fit and the floor alike. Epoch's
+  `model_metadata.csv` says which model a version is, and it is taken
+  where the version is that model's name with something added
+  (`gpt-5.5-pre-release` is GPT-5.5, `…-20251101-16k` a thinking budget of
+  Claude Opus 4.5), not where it is spelt another way than the id.
+- Models nobody here can run are not in the table (`unrunnable`): what
+  Epoch marks "Unreleased" or "Limited access" in every version it lists
+  of the model (a pre-release build sits in the group of the model that
+  shipped, and must not take that one out), Claude Mythos, the GPT
+  Cyber models, a pre-release build. Left in, one took a share of
+  `frontier` in the table's own standings on four results, and could set
+  the bar the levels count down from. The same key is
+  what a model name an agent offers is matched against. `labKey` does the
+  same for who made the model.
+- Families (`families.ts`): the sources overlap. Terminal-Bench arrives
+  from four of them and in several versions, fourteen columns in all, and
+  146 of 299 benchmarks were in 42 such groups (2026-12-08). Each
+  benchmark is put on one scale and a unit's value for a family is the
+  mean over the family's benchmarks it took, so a family is one piece of
+  evidence however many places publish it. The leading models keep their
+  order; what moves is small models that did well on one benchmark
+  published many times. LiveBench's categories are different tasks and
+  stay apart.
+- Ability (`fitFactor`): no model takes every family, so raw averages
+  compare different tests. One factor is fitted under the table with
+  holes, `value ≈ loading[family] × ability[unit] + offset[family]`,
+  by alternating least squares; a unit is placed by the units that share
+  families with it. A family counts only if eight models took it, at
+  whatever efforts: one run on three models at five efforts each says
+  how three models compare. One factor is enough for ability: fitted on
+  coding-agent benchmarks alone it ranks models the same (rank
+  correlation 0.98 over 104 models, 2026-12-08). What a unit does beyond
+  its ability on those is kept as `coding`, the mean residual.
+- Efforts are not pooled within a model. A fit with a model's ability
+  plus an offset per effort predicts held-out results no better (0.701
+  against 0.702), and it would force one ladder on labs whose effort
+  levels do not mean the same thing.
+- Error: every ability has a standard error. The fit is run a hundred
+  more times on benchmarks drawn with replacement (`--bootstrap`), and
+  the spread of a unit's ability over those is how much it depends on
+  which families were run; to that is added what a unit on few results
+  cannot know, the scatter of one result over the unit's summed loadings.
+  A unit is in a round only with two different families drawn: placed by
+  one family alone it can land anywhere, and since the scale is set over
+  all units, four such rounds in a hundred doubled the error of every
+  leading model (0.12 to 0.25) once the tables by effort added units on
+  few families.
+  The median error is about 0.2, where neighbouring models at the top
+  sit 0.01 to 0.08 apart.
+- Cost: log10 dollars per task, fitted the same way with every loading at
+  1, as an offset from each family's mean. It is reported against the
+  median unit (`cost: 0.1` is a tenth). Latency likewise; it follows cost
+  only loosely (0.46), so it is its own field.
+- `successCost`: the same over the coding-agent families, of dollars per
+  passed task (cost over pass rate). It differs: frontier models cost
+  several times the median per task and about the median per passed one,
+  and a model with reasoning off the reverse; on those families it ranks
+  units only 0.67 like cost per task does.
+- `similarity`: how alike two models are in what the ability leaves over,
+  the correlation of their residuals across the families both took.
+  Models of one lab average 0.26 and of two labs about zero, which is the
+  evidence that a different lab means different behaviour; some pairs
+  across labs are alike all the same.
+- The floor (`method.floor`, `floorAbility`): the ability under which a
+  model is not worth running as a coding agent. It is read from the long
+  agentic benchmarks the best models do not yet saturate (Terminal-Bench
+  4, FrontierSWE, DeepSWE, SRE-bench, LiveBench's long agentic tasks): each one's pass rate follows a
+  line in logit against ability, and the floor is where their mean rate
+  is 15% of the best model's (`--floor-share`). The solved benchmarks
+  cannot show it: on SWE-bench Verified a model two errors under the
+  floor still passes most tasks. The share is a judgement, set against
+  experience of which models are still worth running. It cannot be set
+  finely: the models near it rest on few families and sit within one
+  error of each other (on 2026-12-10 `claude-opus-4-6` at 0.29 ± 0.22 and
+  `gpt-5-2` at 0.36 ± 0.23, the first still useful and the second not).
+- Models released in the eighteen months before the build are fitted
+  (`--since`). A model no source dates is left out.
+
+### Why there are no tiers
+
+The table had tiers first, and two ways of cutting them were tried:
+natural breaks on ability, and a bar per tier at the best model of some
+months ago. Both draw a line through a run of abilities that has no gaps:
+on 2026-12-08 a Gaussian mixture preferred one group to any split, the
+density had no valley above 0.35, and the largest gap near the top (0.08)
+was half an error. A line there puts models that cannot be told apart on
+opposite sides of it, and which side depends on the day.
+
+So the table carries the ability and its error, and the grouping happens
+at the pick.
+
+### A pick (`select`)
+
+- `level`: a name or its number. `frontier` (0) is the best model.
+  `strong` (1), `standard` (2) and `cheap` (3) are bars a third, two
+  thirds and all the way from the best model down to the floor. A bar is
+  one-sided: a model clears it by being at least that good, so a model at
+  the front that is also cheap is a candidate at every level. Four levels
+  over the floor and no more: agents asked to pick a level from a draft of this
+  interface guessed at the bottom when the count was open. Without a
+  floor in the table the bars are one `method.step` apart (twice the
+  median error).
+- The leader the bars count down from is the model that can be held to
+  the most (ability less two errors), not the one that measured highest:
+  a model on four results with a wide error does not set the bars for
+  the rest. `frontier`'s bar is a step under the leader and never under
+  `strong`'s (where the best model here is within three steps of the
+  floor, a third of the way is less than a step), and no bar is under
+  the floor: with one lab's plan installed, or only models under the
+  floor, the first cut of this had `frontier` a lower bar than `strong`
+  and picked models under the floor at every level.
+- `weak` (4) is the other side of the floor, entry by entry as the other
+  levels are: a model at `low` may be under it while it is over it at
+  `max`, and it is the entry under it that is picked. Models under it, and only
+  when asked for. A model too weak for the work is sometimes the tool:
+  a spec handed to one shows what the spec fails to carry. A model named
+  outright is never subject to the floor.
+- One draw per model of how far off its measured ability is, shared by
+  its entries (the efforts of a model are tested on much the same
+  benchmarks and are wrong together). A model just under a bar clears it
+  on some draws, in proportion to its error; that is the soft edge, and
+  it is also why two picks at one level differ.
+- At `frontier` only a model that measures within one `method.step` of
+  the best stands: a model far under it with a wide error would
+  otherwise win a draw now and then on the error alone (Sakana
+  Fugu-Ultra, at 1.03 ± 0.31 against a leader at 1.66, took 1.2% of
+  frontier picks). Cost does not count. A model stands with the entry it can
+  best be held to (ability less two errors, so no model leads on four
+  results) and the highest draw wins. On 2026-12-08 that picked
+  `gpt-6-2-astra` 40% of the time, `claude-fable-5-2` 32%,
+  `gemini-4-neon` 17%, and `gpt-6-2-sol` and `gemini-4-carbon` 4% each.
+- Between the efforts of one model the cheapest is by one kind of price:
+  per passed task where every one of them has that, else per task, an
+  unpriced effort taken for the model's dearest. One of each kind does
+  not compare, and `max` priced per passed task passed for cheaper than
+  `low` priced per task. In the table `successCost` is set on the scale
+  of `cost` (over the units that have both, their medians agree), and
+  both are kept to three figures, not three places: a model at a
+  thousandth of the median rounded to free, and a weight divided by it.
+- At the levels under it each model stands with its cheapest entry that
+  cleared the bar, and the pick among models is weighted by `cost **
+-costPull` (1 by default; 0 picks evenly). The cost is `successCost`
+  where there is one, else `cost`; an entry no benchmark priced takes
+  its model's dearest known price.
+- `fast`: among the models that clear the bar, prefer the quicker: the
+  weight is also `latency ** -2`. Cost still weighs, because speed is
+  sold: a fast mode at six times the price for under twice the speed
+  should lose to a model that is simply quick. Not at `frontier`.
+  Latency is seconds per task as the benchmarks ran it, so it is the
+  speed of a model at a provider's ordinary service, not of a paid mode,
+  which no benchmark lists under its own name.
+- `count`: several picks, each unlike the ones before it while such
+  models last: a review by a second model is worth less from the first
+  one's kin. `avoid`: models to pick unlike ("not the one that wrote
+  this"). Two models are alike when they are of one lab, or measure 0.5
+  or more in `similarity`; among the rest the less alike are the
+  likelier.
+- The result says where it could not do as asked: `short` (fewer models
+  at the level than `count`), `alikeRepeated` (the unlike models ran out
+  first) and `avoidIgnored` (only models like one to avoid were left). A
+  caller that needs a different model checks, since unlike is a
+  preference.
+- `available`: which entries can be run here. The level counts down from
+  the best of those, so `frontier` on a machine with two agents is the
+  better of the two.
+- An entry whose error is over `method.maxError` (twice the median), or
+  that has none, is never picked.
+- With the leader in `avoid`, `frontier` counts down from the best model
+  that is not avoided (with `strict`, nor alike one that is): the best of the rest, where it used to be nothing
+  when the rest sat more than a step under the leader. With `costPull:
+0` a model still stands with its cheaper effort.
+- `standings` runs the same pick many times and gives the share of each
+  model at each effort: what a caller is shown before it picks is what
+  it would get.
+- `levelsOf` lists every entry with the level it measures at, a model
+  once per effort: on 2026-12-10 `claude-opus-5-5` is at `frontier` at
+  `max`, `xhigh` and `high`, `strong` at `medium` and `standard` at
+  `low`. It goes by the measured ability alone and marks the entry each
+  model is held to (`held`), the one a `frontier` pick takes. Letting
+  every effort stand at `frontier` on its own was tried and not kept:
+  `gpt-6-2-astra` at `low`, on four results, took 17% of picks.
+- What an effort's entry measures is partly which source ran it. Of 194
+  entries with a stated effort that can be picked, 28 have four fifths of
+  their results from one source (66 of 183 before BenchLM's tables by
+  effort were read), and `unknown` is mostly BenchLM: `gpt-6-2-astra` is
+  1.60 at `unknown` (BenchLM) and 1.11 at `max` (Vals and Arena), which
+  is two sets of benchmarks and not what the effort does. No public
+  source states the effort of the rest; runs of our own would.
+
+### A level as something to run (`src/levels.ts`)
+
+- The table is imported into the bundle. `HERDR_SWARM_TIERS` names a
+  file to read in its place, and is passed on to the MCP server.
+- What can be run is what the agent records list
+  (`~/.herdr/swarm/agents/<agent>.json`). `tableModel` finds the table's
+  key under an agent's spelling: the option's value and name without
+  their provider path, as a key, then as the end of exactly one key
+  (`opus`, named "Opus 5.5", is `claude-opus-5-5`; `kimi-code/k3.1-pro`
+  is `kimi-k3-1-pro`). Only a spelling with a version in it is matched by
+  its end: the value `opus` alone ends `claude-4-1-opus`.
+- A pick is `select` with `available` set to "some agent can run this
+  entry", so the levels count down from the best model the agents here
+  offer.
+- An unstated entry is not run at an effort the table measured by name.
+  Unstated runs at the API default, and the table often holds that very
+  setting as its own entry, far lower: GPT-6.2 Astra is 1.74 unstated
+  (BenchLM's results, whose settings nobody states) and 1.39 at `medium`;
+  for 29 models the two sat at different levels on 2026-12-11. A pick
+  must run what it was picked on, so where the entry at that effort
+  exists it is the one that stands for the setting.
+- With `agents` (a pick narrowed to one agent) the levels still count
+  down from the best model any agent here runs: `frontier` from an agent
+  with nothing at the frontier is an error, not that agent's best model.
+- A name in `avoid` is a model under any spelling, in any case, or a lab
+  (`namedModels`); the offers of agents out of tokens still say which
+  model a name is. A name that means none is reported (`avoidUnknown`)
+  and refused with `strict`: passed on as it was, it matched nothing and
+  "not like X" avoided nothing.
+- An agent's offers of one model are kept per plan (the provider path of
+  the value, or what Hermes writes before a colon), so one plan out of
+  tokens leaves the other. A reseller is OpenRouter under either
+  spelling (`openrouter/…`, `openrouter:…`): matched on the first alone,
+  Hermes's OpenRouter models passed for a plan and were picked by
+  default.
+- The effort is always set where the agent has an effort option. An
+  entry with a stated effort needs an agent that offers that value. An
+  entry with none (`unknown`) is run at the model's API default
+  (`DEFAULTS`), then `medium`, then `high`, whichever the agent offers
+  first; the owner's call, since the highest level costs several times
+  more for little. An agent with no effort option runs at its provider's
+  default and so can run only the unstated entry.
+- The efforts an agent offers depend on the model, and its record's
+  `config` shows the default model's. On the first live run
+  (2026-12-11) Haiku 4.5 was sent `medium` and has no effort, and
+  OpenCode's `mimo-v2.6-flash` has one the record did not list. So each
+  bridge adds the efforts of the model it is on to the record
+  (`efforts`, by model value, kept across session starts), and a pick
+  goes by those once they are there; until a model has been run here it
+  goes by the default model's list.
+- Of the agents that can run a pick, one at random: with the cost
+  weighting under `frontier`, that is what spreads spawns over the plans
+  here. Models reached through a reseller (`openrouter/` in the value)
+  are paid by the token and are picked only with `resellers`.
+- Callers: `spawn --level` and `models` in the CLI, `level`, `avoid`,
+  `fast` and `resellers` on the `spawn` tool, and `pick_models`, which
+  picks several and starts nothing. A level goes with no `model`,
+  `effort` or `template`, and not with `on`: the records are this
+  machine's.
+- `.github/workflows/tiers.yaml` rebuilds the table weekly with
+  `script/tiers --strict` (a source's count is of the files that gave
+  results, BenchLM's pages and tau-bench's submissions each counted), which fails rather than write a table from
+  fewer files of any source than the committed one was built from, and
+  opens a pull request.
+
+- `strict`, with `avoid`: a model like one to avoid is never picked, and
+  the pick comes up short or the spawn fails. Agents asked to get a
+  review found that the default starts a like model and only then says
+  so.
+- Out of tokens (`src/limits.ts`): ACP has no word for a spent
+  allowance, so a bridge reads it from text: the error of a failed
+  prompt, with the `data` an ACP error carries (the message alone is
+  often "Internal error"), or a reply of at most 300 characters that
+  matches, since some agents end the turn normally and say it in text. A
+  longer reply is never read: an agent working on rate limiting writes
+  these words all day. A reply counts only from a turn that ran no tool,
+  and only when it says an allowance is spent: "added retry on 429
+  responses" at the end of a turn's work marked the agent at first. "Rate
+  limit reached" is a rate limit, five minutes, though it says a limit
+  was reached; a reset time said to be UTC is read as UTC. A mark is read
+  and written under a lock (`withFileLock`, a folder beside the file), as
+  the agent record is: of 32 bridges marking at once, 24 marks survived
+  without it. A match writes a mark,
+  `~/.herdr/swarm/limits/<agent>.json`, for the time the text states
+  ("in 2 hours", "resets at 3pm"), else an hour for an allowance and
+  five minutes for a rate limit, a week at most. Its scope is the
+  provider path of the model that was running, so OpenCode out on one
+  plan still runs its others; an agent whose models have no path is out
+  whole. `localOffers` leaves marked offers out, which is all a pick
+  needs. A turn that ends well removes the mark. Codex's is the one met so far
+  (2026-12-11): the prompt fails with "Internal error" and data
+  `{"message": "You've hit your usage limit … try again at Dec 13th, 2026
+12:49 AM.", "codexErrorInfo": "usageLimitExceeded"}`, and that date is
+  read. For the other agents the patterns are a guess until they have
+  met the real message: a mark set
+  wrongly costs an hour of picks and never the agent's use by name.
+- A first turn that ends normally with no reply, no thought and no tool
+  call is reported as an error, not as done: an agent whose key is dead
+  ends its turn that way (MiMo Code, 2026-12-11), and a caller waiting on
+  it would take the silence for a finished task. Only until the session
+  has produced something once: later, an empty turn is the agent's own.
+- A spawn by level returns before the first turn, so it cannot itself
+  retry elsewhere: the child ends in an error that names the mark, and
+  the caller's next spawn by level lands on another plan.
+
+Not built yet: a level for a spawn on another machine; the spawn dialog;
+a view of how much of each plan is used before it runs out.
+
 ## A turn of the agent's own
 
 An agent can work with no prompt. Claude Code goes on by itself when a
@@ -2059,7 +2456,6 @@ agent's own in one of its children was not checked there.
   - Children a shepherd spawns default to `parent` permissions (the user
     accepted this default).
   - After Stop the shepherd reports `idle` with the message `stopped`.
-
 
 ## Native history recovery
 

@@ -1,4 +1,4 @@
-import { mkdirSync, realpathSync, writeFileSync } from "node:fs";
+import { mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { Client } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
@@ -33,6 +33,7 @@ function serverTransport(extraEnv: Record<string, string> = {}): StdioClientTran
       HC_TERMINAL_SOCKET: fake.socketPath,
       HC_SCOPE: "fake",
       HERDR_SWARM_REMOTES: path.join(sb.dir, "remotes.json"),
+      HERDR_SWARM_TIERS: path.join(sb.dir, "tiers.json"),
       ...extraEnv,
     },
     stderr: "pipe",
@@ -60,6 +61,46 @@ beforeAll(async () => {
   writeFileSync(
     path.join(sb.dir, "remotes.json"),
     JSON.stringify({ lab: { url: "http://127.0.0.1:1", token: "t" } }),
+  );
+  // A model table of the fake agent's three models: `large` leads, and is surest at `high`.
+  const entry = (model: string, effort: string, ability: number, cost: number) => ({
+    model,
+    name: model,
+    lab: `${model}-lab`,
+    effort,
+    ability,
+    // `large` is surest at `high`; `small` sure enough that no draw takes it under the floor,
+    // so the picks below are exact.
+    error: effort === "high" || model === "small" ? 0.05 : 0.15,
+    cost,
+    successCost: null,
+    latency: null,
+    coding: null,
+    benchmarks: 20,
+    released: "2026-10-01",
+  });
+  writeFileSync(
+    path.join(sb.dir, "tiers.json"),
+    JSON.stringify({
+      generated: "2026-12-11",
+      sources: [],
+      method: {
+        since: "2025-06-01",
+        bootstrap: 100,
+        floor: 0.3,
+        floorShare: 0.15,
+        step: 0.2,
+        maxError: 0.2,
+      },
+      entries: [
+        entry("large", "unknown", 1.6, 4),
+        entry("large", "high", 1.6, 5),
+        entry("medium", "unknown", 1.0, 1),
+        entry("small", "unknown", 0.5, 0.1),
+        entry("elsewhere", "unknown", 3, 1),
+      ],
+      similarity: { models: [], rows: [] },
+    }),
   );
   // t1: the caller, a bridge around the fake agent, so it reports status like a real parent.
   const parent = await fake.run(["herdr-swarm", "run", "fake"], ["--cwd", sb.work]);
@@ -94,6 +135,7 @@ describe("herdr-swarm mcp", () => {
         "keys",
         "kill",
         "list",
+        "pick_models",
         "prompt",
         "read",
         "remotes",
@@ -128,6 +170,8 @@ describe("herdr-swarm mcp", () => {
       "- fake (model: small, medium, large; effort: low, medium, high)",
     );
     expect(instructions).toContain("spawn takes model and effort for a registry agent");
+    // The table's models that the fake agent offers, by the level each measures at.
+    expect(instructions).toContain("- frontier: large\n- standard: medium\n- cheap: small");
     expect(JSON.stringify(spawn.inputSchema)).toContain("The model the agent runs on");
     expect(Object.keys((spawn.inputSchema as { properties: object }).properties)).toEqual(
       expect.arrayContaining(["model", "effort"]),
@@ -235,6 +279,91 @@ describe("herdr-swarm mcp", () => {
     const killed = await call("kill", { terminal: "lab/t1" });
     expect(killed.isError).toBeFalsy();
     expect(fake.get("lab/t1")!.state).toBe("finished");
+  }, 30_000);
+
+  it("spawns at a level: the model and the effort are picked from what the agents here offer", async () => {
+    // `elsewhere` leads the table and no agent here offers it: the frontier is the best of what does.
+    const spawned = await call("spawn", { level: "frontier", name: "best" });
+    expect(spawned.isError).toBeFalsy();
+    const child = spawned.structuredContent as { terminal: string; picked: object };
+    expect(child).toMatchObject({ agent: "fake", model: "large", effort: "high" });
+    expect(child.picked).toMatchObject({
+      agent: "fake",
+      model: "large",
+      effort: "high",
+      key: "large",
+      level: "frontier",
+      measuredAt: "high",
+    });
+    expect(fake.get(child.terminal)!.argv).toEqual(
+      expect.arrayContaining(["fake", "--model=large", "--effort=high"]),
+    );
+    await call("kill", { terminal: child.terminal });
+
+    // Several at once, each another model; an unstated effort runs at one the agent offers.
+    const picks = (await call("pick_models", { level: "cheap", count: 5 })).structuredContent as {
+      level: string;
+      picks: { key: string; effort: string | null; measuredAt: string }[];
+      short: number;
+    };
+    expect(picks.level).toBe("cheap");
+    expect(picks.picks.map((p) => p.key).sort()).toEqual(["large", "medium", "small"]);
+    expect(picks.short).toBe(2);
+    expect(picks.picks.find((p) => p.key === "small")).toMatchObject({
+      effort: "medium",
+      measuredAt: "unknown",
+    });
+    // Named under another spelling, a model to avoid is still found.
+    const unlike = (
+      await call("pick_models", { level: "cheap", count: 3, avoid: ["Vendor/Large"] })
+    ).structuredContent as { picks: { key: string }[]; short: number };
+    expect(unlike.picks.map((p) => p.key).sort()).toEqual(["medium", "small"]);
+    expect(unlike.short).toBe(1);
+
+    // A level is in place of a model, and for this machine's agents.
+    const both = await call("spawn", { level: "strong", model: "large" });
+    expect(both.isError).toBe(true);
+    expect(text(both)).toContain("leave out model, effort and template");
+    expect(text(await call("spawn", { level: "strong", on: "lab" }))).toContain("leave out on");
+    expect(text(await call("spawn", { agent: "fake", fast: true }))).toContain("go with level");
+    const none = await call("spawn", { level: "frontier", agent: "nobody" });
+    expect(text(none)).toContain("no model at level frontier can be run by nobody");
+
+    // An agent marked out of tokens is left out of picks until its mark ends.
+    const limits = path.join(fake.home, ".herdr", "swarm", "limits");
+    mkdirSync(limits, { recursive: true });
+    const until = Date.now() + 60_000;
+    writeFileSync(
+      path.join(limits, "fake.json"),
+      JSON.stringify([
+        { agent: "fake", scope: null, at: Date.now(), until, message: "usage limit" },
+      ]),
+    );
+    const out = (await call("pick_models", { level: "cheap", count: 2 })).structuredContent;
+    expect(out).toMatchObject({
+      picks: [],
+      short: 2,
+      outOfTokens: [{ agent: "fake", scope: null, until }],
+    });
+    const refused = await call("spawn", { level: "cheap" });
+    expect(refused.isError).toBe(true);
+    expect(text(refused)).toContain("out of tokens: fake until");
+    // By name it still starts: the mark only steers picks.
+    const named = await call("spawn", { agent: "fake", name: "marked" });
+    expect(named.isError).toBeFalsy();
+    await call("kill", { terminal: (named.structuredContent as { terminal: string }).terminal });
+    // A name to avoid that means no model is said, and refused where avoiding is strict.
+    rmSync(path.join(limits, "fake.json"));
+    const vague = (await call("pick_models", { level: "cheap", avoid: ["nonsense"] }))
+      .structuredContent as { avoidUnknown: string[] };
+    expect(vague.avoidUnknown).toEqual(["nonsense"]);
+    expect(
+      text(await call("pick_models", { level: "cheap", avoid: ["nonsense"], strict: true })),
+    ).toContain("no model or lab found for nonsense");
+    expect(
+      ((await call("pick_models", { level: "cheap" })).structuredContent as { picks: object[] })
+        .picks,
+    ).toHaveLength(1);
   }, 30_000);
 
   it("spawns on a model and an effort, and reads and sets them with set_config", async () => {

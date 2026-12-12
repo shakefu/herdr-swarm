@@ -3,6 +3,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import type { AgentCache } from "../src/agents.ts";
+import type { Limit } from "../src/limits.ts";
 import { swarmMcpServer } from "../src/bridge.ts";
 import { parseReports } from "../src/osc.ts";
 import { formatTranscript } from "../src/swarm.ts";
@@ -340,6 +341,82 @@ describe("bridge config options", () => {
     });
   });
 
+  it("marks its agent out of tokens when a turn runs into the limit, and clears it when one goes through", async () => {
+    bridge = await startBridge(sb, [], { FAKE_FAIL_ON: "usage limit" });
+    const { c } = await connectBridge(bridge);
+    const file = path.join(sb.home, ".herdr", "swarm", "limits", "fake.json");
+    const ended = (turn: number) =>
+      c.notification("turn.end", (p: { turn: number }) => p.turn === turn);
+    await c.call("prompt", { text: "ping" });
+    await ended(1);
+    expect(existsSync(file)).toBe(false);
+
+    const started = Date.now();
+    await c.call("prompt", { text: "now hit the usage limit" });
+    expect((await ended(2)).params).toMatchObject({ stopReason: "error" });
+    for (let i = 0; i < 50 && !existsSync(file); i++) await sleep(20);
+    const [mark] = JSON.parse(readFileSync(file, "utf8")) as Limit[];
+    expect(mark).toMatchObject({ agent: "fake", scope: null });
+    expect(mark!.message).toContain("fake-agent refuses usage limit");
+    // No reset stated: an hour.
+    expect(mark!.until - mark!.at).toBe(60 * 60_000);
+    expect(mark!.at).toBeGreaterThanOrEqual(started);
+    expect(statSync(file).mode & 0o777).toBe(0o600);
+    expect(((await c.call("state")) as State).error).toContain(
+      "fake is out of tokens or rate limited: left out of picks by level until",
+    );
+
+    // The next turn goes through: the plan has tokens again.
+    await c.call("prompt", { text: "ping" });
+    await ended(3);
+    for (let i = 0; i < 50 && existsSync(file); i++) await sleep(20);
+    expect(existsSync(file)).toBe(false);
+    c.end();
+  });
+
+  it("records the efforts of each model it runs on, which outlive the next session's start", async () => {
+    const file = path.join(sb.home, ".herdr", "swarm", "agents", "fake.json");
+    const efforts = (): Record<string, string[]> | undefined =>
+      (JSON.parse(readFileSync(file, "utf8")) as AgentCache).efforts;
+    bridge = await startBridge(sb, ["--model", "small"]);
+    const first = await connectBridge(bridge);
+    // `small` has a shorter list than the default model the record's config shows.
+    expect(efforts()).toEqual({ small: ["low", "medium"] });
+    await first.c.call("config.set", { id: "model", value: "large" });
+    expect(efforts()).toEqual({ small: ["low", "medium"], large: ["low", "medium", "high"] });
+    first.c.end();
+    bridge.child.kill("SIGTERM");
+    await bridge.exited;
+
+    bridge = await startBridge(sb, []);
+    const second = await connectBridge(bridge);
+    // Kept, with the default model this session is on added.
+    expect(efforts()).toEqual({
+      small: ["low", "medium"],
+      large: ["low", "medium", "high"],
+      medium: ["low", "medium", "high"],
+    });
+    second.c.end();
+  });
+
+  it("reports a first turn that ends with nothing in it as an error, and a later one as done", async () => {
+    bridge = await startBridge(sb, [], { FAKE_SILENT_ON: "quiet" });
+    const { c } = await connectBridge(bridge);
+    const ended = (turn: number) =>
+      c.notification("turn.end", (p: { turn: number }) => p.turn === turn);
+    await c.call("prompt", { text: "quiet please" });
+    expect((await ended(1)).params).toMatchObject({ stopReason: "error" });
+    expect(((await c.call("state")) as State).error).toContain(
+      "ended its first turn with no reply and no tool call",
+    );
+    await c.call("prompt", { text: "ping" });
+    expect((await ended(2)).params).toMatchObject({ stopReason: "end_turn" });
+    // Once it has answered, a turn with nothing to say is the agent's business.
+    await c.call("prompt", { text: "quiet again" });
+    expect((await ended(3)).params).toMatchObject({ stopReason: "end_turn" });
+    c.end();
+  });
+
   it("records what the agent offers in ~/.herdr/swarm/agents/<agent>.json", async () => {
     const started = Date.now();
     bridge = await startBridge(sb, ["--model", "large"]);
@@ -665,6 +742,12 @@ describe("bridge", () => {
       { name: "XDG_CONFIG_HOME", value: "/xdg" },
       { name: "HERDR_SWARM_PARENT_PORT", value: "4321" },
     ]);
+    // A table named relative to here is passed on whole: the server starts in the agent's folder.
+    expect(swarmMcpServer(1, { HERDR_SWARM_TIERS: "tiers.json" }).env[0]).toEqual({
+      name: "HERDR_SWARM_TIERS",
+      value: path.resolve("tiers.json"),
+    });
+    expect(swarmMcpServer(1, { HERDR_SWARM_TIERS: "" }).env).toHaveLength(1);
     expect(swarmMcpServer(1, { PATH: "/bin", XDG_CONFIG_HOME: "" }).env).toEqual([
       { name: "PATH", value: "/bin" },
       { name: "HERDR_SWARM_PARENT_PORT", value: "1" },

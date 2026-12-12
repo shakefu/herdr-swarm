@@ -2,7 +2,7 @@
 
 ## Layout
 
-- `cli.ts`: the only entry point; dispatches `run`, `agents`, `ctl`,
+- `cli.ts`: the only entry point; dispatches `run`, `agents`, `sessions`, `models`, `ctl`,
   `spawn`, `ls`, `mcp`, `a2a`, `tunnel` and the ops (`prompt`, `wait`, `read`,
   `cancel`, `kill`, `answer`, `keys`, `answer-menu`, `command`, `config`, and a
   shepherd's `stop`, `adopt`, `release`), and `triage-label` and
@@ -24,6 +24,34 @@
   handled events held as notes, `due()`), and, when
   it exits, the interrupt and release of adopted members and the removal
   of its own role label (`leave`, started by `beginClose`).
+- `levels.ts`: a level as something to run here: `loadTiers` (the
+  bundled `data/tiers.json`, or `HERDR_SWARM_TIERS`), `tableModel` and
+  `offersOf` (an agent's spelling of a model to the table's key),
+  `effortFor` (the effort to set for an entry), `pickRuns` and
+  `runnable`, and over the agents installed here `pickHere` and
+  `pickForSpawn`. Uses `agents.ts`, `state.ts`, `util.ts` and `tiers/`;
+  `cli.ts` and `mcp.ts` use it.
+- `limits.ts`: agents out of tokens: `limitIn` and `turnLimit` (read it
+  from an error or a short reply), the marks in
+  `~/.herdr/swarm/limits/<agent>.json` (`markLimited`, `clearLimited`,
+  `limitsOf`, `limitOn`), `scopeOf`, the plan a model is on, and `resold`, whether that is a reseller. Uses
+  `paths.ts` and `util.ts`; `bridge.ts` writes marks at each turn's end
+  (`noteLimit`) and `levels.ts` leaves marked offers out.
+- `tiers/`: model selection by level, reached through `levels.ts`. `fit.ts`: the arithmetic, pure (`modelKey`, `labKey`, `fitFactor`, `modelsPer`,
+  `seeded`, `normal`). `families.ts`: `familyOf`, which benchmarks are
+  one benchmark. `efforts.ts`: `DEFAULTS`, each model's API
+  default and highest effort, kept by hand from vendor docs; `pinEffort`,
+  which gives an unstated row the level its source ran at; `unrunnable`, the models kept out of the table. `sources.ts`: the fetch into `.cache/tiers` and the
+  parsers, one per source (`parseEpoch`, `parseVals`, `parseBenchlm`, `parseBenchlmEfforts`,
+  `parseTbench`, `parseLivebench`, `parseArena`, `parseRebench`,
+  `parseOpenrouter`, `parseTau`, `parseVectara`, `parseMazur`,
+  `parseSimplebench`), with `parseCsv` and `nameEffort`.
+  `build.ts`: what `script/tiers` runs to write `data/tiers.json`:
+  `buildEntries` (results merged by family, ability, bootstrap error,
+  cost and cost per passed task), `floorAbility`, `similarity` and the file's shape
+  (`TiersFile`, `TierEntry`). `select.ts`: `LEVELS`, `parseLevel`, `select` (a pick at a
+  level: `count`, `avoid`, `fast`, `available`), `standings` (the share of picks of each
+  model at each effort) and `levelsOf` (the level each entry measures at). See "Model selection" in `docs/design.md`.
 - `rpc-server.ts`: the bridge's TCP line-JSON-RPC server: token auth,
   broadcast.
 - `state.ts`: the merged session snapshot (`State`, `Entry`, `Shepherd`,
@@ -133,7 +161,7 @@
   and agent-record paths, and `ensureNodeOnPath`, the running node's
   directory on `PATH` (in front of a `node` that cannot start in the agent's folder, for `run`). `version.ts`. `util.ts`: `errorMessage`,
   `toError`, `tokenMatches`, `positiveNumber`, `printJson`, `formatTable`, `tailChars`, `withTimeout`,
-  `writePrivateFile` (every token and record this tool writes), `sleep`.
+  `writePrivateFile` (every token and record this tool writes), `withFileLock` (a read and write of one, with no other bridge's between), `sleep`.
 
 ## Conventions
 
