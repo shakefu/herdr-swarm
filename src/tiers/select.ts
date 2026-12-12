@@ -110,9 +110,10 @@ function solid(own: TierEntry[]): TierEntry {
  * coding-agent benchmarks priced it, else what a task costs. One no
  * benchmark priced takes the dearest price known for its model (a guess on
  * the safe side: an unpriced effort of a dear model is not a bargain), or
- * the median when the model has none.
+ * the median (1, the scale's unit) when the model has none. Exported so a
+ * listing can say what an unpriced entry is weighed by.
  */
-function pricer(file: TiersFile): (entry: TierEntry) => number {
+export function pricer(file: TiersFile): (entry: TierEntry) => number {
   const own = (e: TierEntry): number | null => e.successCost ?? e.cost;
   const dearest = new Map<string, number>();
   for (const e of file.entries) {

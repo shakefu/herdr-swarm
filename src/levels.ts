@@ -25,6 +25,7 @@ import {
   LEVELS,
   levelsOf,
   parseLevel,
+  pricer,
   select,
   type LevelName,
   type Request,
@@ -213,6 +214,13 @@ export interface Run {
   error: number | null;
   /** Dollars of a task against the median model's (1 is the median); null when no benchmark priced it. */
   cost: number | null;
+  /**
+   * What a pick weighs this entry by: `cost` where there is one, else a guess (the model's
+   * dearest known price, or 1 when it has none). Never null.
+   */
+  weighedCost: number;
+  /** true: no benchmark priced this entry, and `weighedCost` is that guess. */
+  costGuessed: boolean;
 }
 
 export interface PickRequest extends Pick<Request, "level" | "count" | "fast" | "random"> {
@@ -242,7 +250,13 @@ export interface Picked {
   avoidUnknown: string[];
 }
 
-function runOf(entry: TierEntry, offer: Offer, effort: string | null): Run {
+function runOf(
+  entry: TierEntry,
+  offer: Offer,
+  effort: string | null,
+  priceOf: (entry: TierEntry) => number,
+): Run {
+  const cost = entry.successCost ?? entry.cost;
   return {
     agent: offer.agent,
     model: offer.value,
@@ -253,7 +267,9 @@ function runOf(entry: TierEntry, offer: Offer, effort: string | null): Run {
     measuredAt: entry.effort,
     ability: entry.ability,
     error: entry.error,
-    cost: entry.successCost ?? entry.cost,
+    cost,
+    weighedCost: priceOf(entry),
+    costGuessed: cost === null,
   };
 }
 
@@ -300,12 +316,13 @@ export function pickRuns(
     ...(request.agents ? { eligible: (entry: TierEntry) => ways(entry).length > 0 } : {}),
     random,
   });
+  const priceOf = pricer(file);
   const runs = selection.picks.flatMap((entry) => {
     const all = ways(entry);
     const direct = all.filter((way) => way.offer.direct);
     const from = direct.length ? direct : all;
     const way = from[Math.floor(random() * from.length)];
-    return way ? [runOf(entry, way.offer, way.effort)] : [];
+    return way ? [runOf(entry, way.offer, way.effort, priceOf)] : [];
   });
   return {
     runs,
@@ -332,12 +349,13 @@ export function runnable(file: TiersFile, all: Offer[], resellers = false): Runn
   const stated = measured(file);
   const can = (entry: TierEntry): boolean =>
     offers.some((offer) => effortFor(entry, offer, stated) !== undefined);
+  const priceOf = pricer(file);
   const rows: Runnable[] = [];
   for (const { entry, level } of levelsOf(file, can)) {
     if (!level) continue;
     for (const offer of offers) {
       const effort = effortFor(entry, offer, stated);
-      if (effort !== undefined) rows.push({ ...runOf(entry, offer, effort), level });
+      if (effort !== undefined) rows.push({ ...runOf(entry, offer, effort, priceOf), level });
     }
   }
   return rows.sort((a, b) => b.ability - a.ability);
@@ -431,7 +449,8 @@ function runCells(run: Run): string[] {
     run.key,
     run.measuredAt === "unknown" ? "unstated" : run.measuredAt,
     `${cell(run.ability, 2)} ±${cell(run.error, 2)}`,
-    cell(run.cost, 2),
+    // An unpriced entry shows the guess it is weighed by, marked: `-` read as free.
+    run.costGuessed ? `~${cell(run.weighedCost, 2)}` : cell(run.cost, 2),
   ];
 }
 

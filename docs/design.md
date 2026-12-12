@@ -2135,7 +2135,11 @@ at the pick.
   cleared the bar, and the pick among models is weighted by `cost **
 -costPull` (1 by default; 0 picks evenly). The cost is `successCost`
   where there is one, else `cost`; an entry no benchmark priced takes
-  its model's dearest known price.
+  its model's dearest known price, and a model with no price at all the
+  median model's, 1. A pick and a listed row carry that price as
+  `weighedCost`, with `costGuessed` when it is a guess, and the table
+  shows a guess as `~2.27`: an unpriced entry shown as `-` read as free,
+  and a caller could not tell what the pick had weighed.
 - `fast`: among the models that clear the bar, prefer the quicker: the
   weight is also `latency ** -2`. Cost still weighs, because speed is
   sold: a fast mode at six times the price for under twice the speed
