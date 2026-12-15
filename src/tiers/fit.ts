@@ -144,6 +144,25 @@ export interface FitOptions {
    * average offset from each benchmark's mean (log cost).
    */
   scaled: boolean;
+  /**
+   * Names the family of a benchmark: the same benchmark as several sources
+   * publish it. Each stays its own column, with its own loading and
+   * offset, so a copy that only strong models took is known to be hard
+   * company and does not pull them down; a unit's cell counts 1/k where it
+   * has k columns of the family, so a family is still one piece of
+   * evidence. `minBenches` then counts families, and `residual` is by
+   * family, the mean over its columns.
+   */
+  family?: (bench: string) => string;
+  /**
+   * How firmly each loading is held toward 1 before the results, as a
+   * weight beside the spread of the benchmark's takers. Without it a
+   * column that a narrow group took can take any loading, and one such
+   * cluster then sets the scale for every unit: on simulated tables with
+   * the real pattern of holes the fit lost the known abilities four to
+   * seven times in twelve, and with 0.5 never (2026-12-14).
+   */
+  prior?: number;
 }
 
 export interface Fit {
@@ -153,6 +172,10 @@ export interface Fit {
   loading: Map<string, number>;
   /** unit → bench → what the factor does not explain of that result. */
   residual: Table;
+  /** unit → bench → the ability that result alone puts the unit at. */
+  reading: Table;
+  /** unit → how firmly its results pin it: the summed squared loadings, a family counted once. */
+  weight: Map<string, number>;
 }
 
 /** bench → how many models have a value for it, at any effort (a unit is `model|effort`). */
@@ -176,12 +199,13 @@ export function fitFactor(table: Table, opts: FitOptions): Fit {
   // Until nothing more falls out: a unit dropped for too few benchmarks can leave a benchmark
   // with too few models, and that one gone can leave another unit with too few benchmarks.
   let cells: Table = table;
+  const familyOf = opts.family ?? ((bench: string): string => bench);
   for (;;) {
     const count = modelsPer(cells);
     const next: Table = new Map();
     for (const [unit, row] of cells) {
       const kept = new Map([...row].filter(([bench]) => (count.get(bench) ?? 0) >= opts.minUnits));
-      if (kept.size >= opts.minBenches) next.set(unit, kept);
+      if (new Set([...kept.keys()].map(familyOf)).size >= opts.minBenches) next.set(unit, kept);
     }
     const cellsOf = (t: Table): number => [...t.values()].reduce((a, row) => a + row.size, 0);
     const same = next.size === cells.size && cellsOf(next) === cellsOf(cells);
@@ -205,7 +229,19 @@ export function fitFactor(table: Table, opts: FitOptions): Fit {
       cells.get(item[0])?.set(bench, item[1]);
     }
   }
+  // A cell's share of its family, for the unit: 1 where the family has one column.
+  const share = new Map<string, Map<string, number>>();
+  for (const [unit, row] of cells) {
+    const columns = new Map<string, number>();
+    for (const bench of row.keys())
+      columns.set(familyOf(bench), (columns.get(familyOf(bench)) ?? 0) + 1);
+    share.set(
+      unit,
+      new Map([...row.keys()].map((bench) => [bench, 1 / (columns.get(familyOf(bench)) ?? 1)])),
+    );
+  }
   const score = new Map<string, number>();
+  const weight = new Map<string, number>();
   for (const [unit, row] of cells) score.set(unit, mean([...row.values()]));
   const loading = new Map<string, number>();
   const offset = new Map<string, number>();
@@ -226,7 +262,8 @@ export function fitFactor(table: Table, opts: FitOptions): Fit {
         const spread = xs.reduce((a, x) => a + (x - mx) ** 2, 0);
         const cross = xs.reduce((a, x, i) => a + (x - mx) * ((ys[i] ?? 0) - my), 0);
         // A benchmark that runs against the factor is noise here, not a reversed scale.
-        if (spread > 1e-9) slope = Math.max(cross / spread, 0.05);
+        const pull = opts.prior ?? 0;
+        if (spread + pull > 1e-9) slope = Math.max((cross + pull) / (spread + pull), 0.05);
       }
       loading.set(bench, slope);
       offset.set(bench, my - slope * mx);
@@ -236,10 +273,12 @@ export function fitFactor(table: Table, opts: FitOptions): Fit {
       let bottom = 0;
       for (const [bench, value] of row) {
         const a = loading.get(bench) ?? 1;
-        top += a * (value - (offset.get(bench) ?? 0));
-        bottom += a * a;
+        const w = share.get(unit)?.get(bench) ?? 1;
+        top += w * a * (value - (offset.get(bench) ?? 0));
+        bottom += w * a * a;
       }
       score.set(unit, top / bottom);
+      weight.set(unit, bottom);
     }
     const all = [...score.values()];
     const m = mean(all);
@@ -250,16 +289,27 @@ export function fitFactor(table: Table, opts: FitOptions): Fit {
       moved = Math.max(moved, Math.abs(value - (before.get(unit) ?? 0)));
   }
   const residual: Table = new Map();
+  const reading: Table = new Map();
   for (const [unit, row] of cells) {
     const out = new Map<string, number>();
-    for (const [bench, value] of row)
-      out.set(
-        bench,
-        value - (loading.get(bench) ?? 1) * (score.get(unit) ?? 0) - (offset.get(bench) ?? 0),
-      );
+    reading.set(
+      unit,
+      new Map(
+        [...row].map(([bench, value]) => [
+          bench,
+          (value - (offset.get(bench) ?? 0)) / (loading.get(bench) ?? 1),
+        ]),
+      ),
+    );
+    for (const [bench, value] of row) {
+      const miss =
+        value - (loading.get(bench) ?? 1) * (score.get(unit) ?? 0) - (offset.get(bench) ?? 0);
+      const family = familyOf(bench);
+      out.set(family, (out.get(family) ?? 0) + miss * (share.get(unit)?.get(bench) ?? 1));
+    }
     residual.set(unit, out);
   }
-  return { score, loading, residual };
+  return { score, loading, residual, reading, weight };
 }
 
 /** A repeatable stream of numbers in [0, 1): the same seed gives the same build and the same test. */

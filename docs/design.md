@@ -2009,17 +2009,28 @@ picks from it.
 - Families (`families.ts`): the sources overlap. Terminal-Bench arrives
   from four of them and in several versions, fourteen columns in all, and
   146 of 299 benchmarks were in 42 such groups (2026-12-08). Each
-  benchmark is put on one scale and a unit's value for a family is the
-  mean over the family's benchmarks it took, so a family is one piece of
-  evidence however many places publish it. The leading models keep their
+  stays its own column in the fit, with its own loading and offset, and
+  a unit's cell counts 1/k where it has k columns of the family, so a
+  family is one piece of evidence however many places publish it.
+  Averaging the copies first, each centred on its own takers, put a copy
+  that only strong models took at their average and pulled them down;
+  as columns the fit learns that copy is hard company. Held-out results
+  are predicted better (error 0.62 against 0.67), and on simulated
+  tables with a known answer the miss fell from 0.21 to 0.15
+  (2026-12-14). The leading models keep their
   order; what moves is small models that did well on one benchmark
   published many times. LiveBench's categories are different tasks and
   stay apart.
 - Ability (`fitFactor`): no model takes every family, so raw averages
   compare different tests. One factor is fitted under the table with
-  holes, `value ≈ loading[family] × ability[unit] + offset[family]`,
+  holes, `value ≈ loading[bench] × ability[unit] + offset[bench]`,
   by alternating least squares; a unit is placed by the units that share
-  families with it. A family counts only if eight models took it, at
+  benchmarks with it. Each loading is held toward 1 with weight 0.5
+  (`prior`): a column that ten similar models took can otherwise take
+  any loading, and on simulated tables with the real pattern of holes
+  the fit without it lost the known abilities four to seven times in
+  twelve, with it never. A firmer hold (1.5) lifts the entries that
+  rest on such columns, 0.1 over the truth at the top. A family counts only if eight models took it, at
   whatever efforts: one run on three models at five efforts each says
   how three models compare. One factor is enough for ability: fitted on
   coding-agent benchmarks alone it ranks models the same (rank
@@ -2032,8 +2043,11 @@ picks from it.
 - Error: every ability has a standard error. The fit is run a hundred
   more times on benchmarks drawn with replacement (`--bootstrap`), and
   the spread of a unit's ability over those is how much it depends on
-  which families were run; to that is added what a unit on few results
-  cannot know, the scatter of one result over the unit's summed loadings.
+  which families were run. What a unit on few results cannot know is the
+  scatter of one result over the unit's summed loadings. The error is the
+  larger of the two: summed, they count the same noise twice, and against
+  held-out results (2026-12-11) the sum was 37% too wide, the spread
+  alone 17% too narrow (51% for units on few results), the larger 7% wide.
   A unit is in a round only with two different families drawn: placed by
   one family alone it can land anywhere, and since the scale is set over
   all units, four such rounds in a hundred doubled the error of every
@@ -2060,7 +2074,8 @@ picks from it.
   agentic benchmarks the best models do not yet saturate (Terminal-Bench
   4, FrontierSWE, DeepSWE, SRE-bench, LiveBench's long agentic tasks): each one's pass rate follows a
   line in logit against ability, and the floor is where their mean rate
-  is 15% of the best model's (`--floor-share`). The solved benchmarks
+  is 13% of the best model's (`--floor-share`; 15% before benchmarks
+  became columns, which moved the scale: 13% keeps the floor where it was). The solved benchmarks
   cannot show it: on SWE-bench Verified a model two errors under the
   floor still passes most tasks. The share is a judgement, set against
   experience of which models are still worth running. It cannot be set

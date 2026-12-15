@@ -111,6 +111,46 @@ describe("fitFactor", () => {
     expect(order).toEqual(Array.from({ length: 10 }, (_, i) => `u${i}`));
   });
 
+  it("keeps a family's copies as columns: one only strong units took does not pull them down", () => {
+    // t:all is the benchmark as every unit took it; t:top is a copy only the top half took.
+    // Centred on its own takers, t:top would say u5 is the worst of them and u9 merely good.
+    const table: Table = new Map();
+    for (let i = 0; i < 10; i++) {
+      const row = new Map<string, number>([
+        ["t:all", i],
+        ["x", i + (i % 2 ? 0.1 : -0.1)],
+        ["y", i * 3],
+      ]);
+      if (i >= 5) row.set("t:top", i);
+      table.set(`u${i}`, row);
+    }
+    const family = (bench: string): string => bench.split(":")[0] ?? bench;
+    const fit = fitFactor(table, { minUnits: 3, minBenches: 3, scaled: true, family });
+    const order = [...fit.score].sort((x, y) => x[1] - y[1]).map(([unit]) => unit);
+    expect(order).toEqual(Array.from({ length: 10 }, (_, i) => `u${i}`));
+    // Evenly spaced, as the results are: the copy moved nobody.
+    const at = (unit: string): number => fit.score.get(unit) ?? 0;
+    expect(at("u9") - at("u8")).toBeCloseTo(at("u1") - at("u0"), 1);
+    // A family is one piece of evidence: one residual for it, for u9 as for u0.
+    expect(fit.residual.get("u9")?.size).toBe(3);
+  });
+
+  it("counts families, not columns, toward the fewest a unit needs", () => {
+    const table: Table = new Map();
+    for (let i = 0; i < 6; i++)
+      table.set(
+        `u${i}`,
+        new Map([
+          ["t:a", i],
+          ["t:b", i + 1],
+          ["t:c", i + 2],
+        ]),
+      );
+    const family = (bench: string): string => bench.split(":")[0] ?? bench;
+    expect(fitFactor(table, { minUnits: 3, minBenches: 2, scaled: true, family }).score.size).toBe(0);
+    expect(fitFactor(table, { minUnits: 3, minBenches: 2, scaled: true }).score.size).toBe(6);
+  });
+
   it("keeps the unit of an unscaled table: a tenfold cost is 1 apart", () => {
     const table: Table = new Map();
     for (let i = 0; i < 6; i++)
