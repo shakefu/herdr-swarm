@@ -147,7 +147,9 @@ describe("fitFactor", () => {
         ]),
       );
     const family = (bench: string): string => bench.split(":")[0] ?? bench;
-    expect(fitFactor(table, { minUnits: 3, minBenches: 2, scaled: true, family }).score.size).toBe(0);
+    expect(fitFactor(table, { minUnits: 3, minBenches: 2, scaled: true, family }).score.size).toBe(
+      0,
+    );
     expect(fitFactor(table, { minUnits: 3, minBenches: 2, scaled: true }).score.size).toBe(6);
   });
 
