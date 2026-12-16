@@ -256,7 +256,11 @@ export function errors(benches: Table, opts: BuildOptions): Map<string, number> 
     ...new Set([...benches.values()].flatMap((row) => [...row.keys()].map(familyOf))),
   ].sort();
   // A drawn family brings all its columns; drawn twice, it is two families of the same columns.
-  const again = { ...ABILITY, family: (bench: string): string => familyOf(bench.replace(/#\d+$/, "")) + bench.slice(bench.lastIndexOf("#")) };
+  const again = {
+    ...ABILITY,
+    family: (bench: string): string =>
+      familyOf(bench.replace(/#\d+$/, "")) + bench.slice(bench.lastIndexOf("#")),
+  };
   const random = seeded(opts.seed);
   const draws = new Map<string, number[]>();
   for (let round = 0; round < opts.bootstrap; round++) {
