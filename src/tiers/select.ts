@@ -105,22 +105,36 @@ function solid(own: TierEntry[]): TierEntry {
   );
 }
 
+/** A price as read from the table: a finite number, else null. */
+const finite = (value: unknown): number | null =>
+  typeof value === "number" && Number.isFinite(value) ? value : null;
+
+/**
+ * An entry's own price: `successCost` where it has one, else `cost`; null
+ * when it has neither. Only a finite number counts: a table from
+ * `HERDR_SWARM_TIERS` is not checked, and a NaN taken for a price would
+ * weigh every pick of its model by NaN.
+ */
+export function ownCost(entry: TierEntry): number | null {
+  return finite(entry.successCost) ?? finite(entry.cost);
+}
+
 /**
  * What an entry costs, for weighing: what a passed task costs where the
  * coding-agent benchmarks priced it, else what a task costs. One no
  * benchmark priced takes the dearest price known for its model (a guess on
  * the safe side: an unpriced effort of a dear model is not a bargain), or
- * the median when the model has none.
+ * the median (1, the scale's unit) when the model has none. Exported so a
+ * listing can say what an unpriced entry is weighed by.
  */
-function pricer(file: TiersFile): (entry: TierEntry) => number {
-  const own = (e: TierEntry): number | null => e.successCost ?? e.cost;
+export function pricer(file: TiersFile): (entry: TierEntry) => number {
   const dearest = new Map<string, number>();
   for (const e of file.entries) {
-    const price = own(e);
+    const price = ownCost(e);
     if (price !== null) dearest.set(e.model, Math.max(dearest.get(e.model) ?? 0, price));
   }
   // Never nothing: a price of zero would weigh a pick by a division by it.
-  return (entry) => Math.max(own(entry) ?? dearest.get(entry.model) ?? 1, 1e-6);
+  return (entry) => Math.max(ownCost(entry) ?? dearest.get(entry.model) ?? 1, 1e-6);
 }
 
 /** At or over this two models count as alike: about where a lab's own two flagships sit. */
@@ -314,12 +328,12 @@ export function select(file: TiersFile, request: Request): Selection {
     // Between the efforts of one model, by one kind of price: what a passed task costs where
     // every one of them has that, else what a task costs. One of each kind does not compare
     // (a passed task costs more than a task), and the dearest effort would pass for the cheapest.
-    const dearest = Math.max(...all.flatMap((e) => e.cost ?? []));
-    const kind = standing.every((e) => e.successCost !== null)
-      ? (e: TierEntry): number => e.successCost ?? 1
+    const dearest = Math.max(...all.flatMap((e) => finite(e.cost) ?? []));
+    const kind = standing.every((e) => finite(e.successCost) !== null)
+      ? (e: TierEntry): number => finite(e.successCost) ?? 1
       : Number.isFinite(dearest)
         ? // An effort no benchmark priced is taken for the model's dearest, as between models.
-          (e: TierEntry): number => e.cost ?? dearest
+          (e: TierEntry): number => finite(e.cost) ?? dearest
         : costOf;
     const price = (e: TierEntry): number => Math.max(kind(e), 1e-6);
     const order = (e: TierEntry): [number, number, number] => [

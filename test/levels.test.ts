@@ -3,12 +3,14 @@ import { describe, expect, it } from "vitest";
 import type { AgentCache } from "../src/agents.ts";
 import {
   effortFor,
+  formatRuns,
   namedModels,
   offersOf,
   pickRuns,
   runnable,
   tableModel,
   type PickRequest,
+  type Run,
 } from "../src/levels.ts";
 import type { TierEntry, TiersFile } from "../src/tiers/build.ts";
 import { seeded } from "../src/tiers/fit.ts";
@@ -312,5 +314,85 @@ describe("levels", () => {
     ]);
     expect(runnable(file, [])).toEqual([]);
     expect(parseLevel("   ")).toBeNull();
+  });
+
+  it("says what an unpriced entry is weighed by, not only that it has no price", () => {
+    const rows = runnable(file, offers);
+    const at = (key: string, effort: string | null) =>
+      rows.find((r) => r.key === key && r.effort === effort);
+    // Opus's unstated effort has no price: it is weighed by Opus's dearest, 8, not as free.
+    expect(at("claude-opus-5-5", "medium")).toMatchObject({
+      cost: null,
+      weighedCost: 8,
+      costGuessed: true,
+    });
+    expect(at("claude-opus-5-5", "max")).toMatchObject({
+      cost: 8,
+      weighedCost: 8,
+      costGuessed: false,
+    });
+    const table = formatRuns(rows.filter((r) => r.key === "claude-opus-5-5"));
+    expect(table).toContain("~8.00");
+    expect(table).not.toMatch(/ -\s*$/m);
+    // A model with no price at all is weighed as the median model, 1.
+    const unpriced: TiersFile = {
+      ...file,
+      entries: [...file.entries, entry("glm-5-3-air", "zhipu", "unknown", 0.9, null)],
+    };
+    const top = pickRuns(
+      unpriced,
+      offersOf(unpriced, [cache("opencode", [["zai-coding-plan/glm-5.3-air", "GLM 5.3 Air"]], [])]),
+      { level: "frontier", random: seeded(1) },
+    ).runs[0];
+    expect(top).toMatchObject({
+      key: "glm-5-3-air",
+      cost: null,
+      weighedCost: 1,
+      costGuessed: true,
+    });
+  });
+
+  it("weighs an entry by its successCost, and a free one by 1e-6, as priced", () => {
+    const glm = cache("opencode", [["zai-coding-plan/glm-5.3", "GLM 5.3"]], []);
+    const priced: TiersFile = {
+      ...file,
+      entries: [{ ...entry("glm-5-3", "zhipu", "unknown", 0.8, 0.2), successCost: 0.3 }],
+    };
+    expect(runnable(priced, offersOf(priced, [glm]))[0]).toMatchObject({
+      cost: 0.3,
+      weighedCost: 0.3,
+      costGuessed: false,
+    });
+    const free: TiersFile = { ...file, entries: [entry("glm-5-3", "zhipu", "unknown", 0.8, 0)] };
+    const rows = runnable(free, offersOf(free, [glm]));
+    expect(rows[0]).toMatchObject({ cost: 0, weighedCost: 1e-6, costGuessed: false });
+    expect(formatRuns(rows)).toMatch(/ 0\.00\s*$/m);
+  });
+
+  it("reads a malformed price as none: a finite weighedCost and a clean table", () => {
+    // HERDR_SWARM_TIERS is not checked: a hand-made table can hold anything in cost.
+    const glm = cache(
+      "opencode",
+      [["zai-coding-plan/glm-5.3", "GLM 5.3"]],
+      ["low", "medium", "high"],
+    );
+    const bad: TiersFile = {
+      ...file,
+      entries: [
+        entry("glm-5-3", "zhipu", "high", 0.9, 0.4),
+        entry("glm-5-3", "zhipu", "low", 0.8, Number.NaN),
+        { ...entry("glm-5-3", "zhipu", "medium", 0.85, null), cost: undefined as unknown as null },
+      ],
+    };
+    const rows = runnable(bad, offersOf(bad, [glm]));
+    expect(rows).toHaveLength(3);
+    for (const row of rows.filter((r) => r.measuredAt !== "high")) {
+      expect(row).toMatchObject({ cost: null, weighedCost: 0.4, costGuessed: true });
+    }
+    for (const row of rows) expect(Number.isFinite(row.weighedCost)).toBe(true);
+    expect(JSON.parse(JSON.stringify(rows)).every((r: Run) => r.weighedCost === 0.4)).toBe(true);
+    const table = formatRuns(rows);
+    expect(table).not.toMatch(/NaN|undefined/);
+    expect(table.match(/~0\.40/g)).toHaveLength(2);
   });
 });
