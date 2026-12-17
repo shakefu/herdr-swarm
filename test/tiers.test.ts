@@ -26,7 +26,15 @@ import {
   type Observation,
   type Table,
 } from "../src/tiers/fit.ts";
-import { LEVELS, levelsOf, parseLevel, select, standings } from "../src/tiers/select.ts";
+import {
+  LEVELS,
+  levelsOf,
+  ownCost,
+  parseLevel,
+  pricer,
+  select,
+  standings,
+} from "../src/tiers/select.ts";
 import {
   nameEffort,
   epochModel,
@@ -795,6 +803,94 @@ describe("select", () => {
       avoidIgnored: false,
       alikeRepeated: false,
     });
+  });
+
+  describe("pricer", () => {
+    const priced = (...entries: TierEntry[]): ((e: TierEntry) => number) =>
+      pricer({ ...file, entries });
+
+    it("takes successCost over cost", () => {
+      const both = entry("alpha-2", "alpha", 1.6, 8, { successCost: 3 });
+      expect(priced(both)(both)).toBe(3);
+      expect(ownCost(both)).toBe(3);
+      const plain = entry("beta-2", "beta", 1.5, 2);
+      expect(priced(plain)(plain)).toBe(2);
+    });
+
+    it("weighs an unpriced effort by its model's dearest price, successCost or cost", () => {
+      const low = entry("alpha-2", "alpha", 1.2, 0.5, { effort: "low" });
+      const max = entry("alpha-2", "alpha", 1.7, 1, { effort: "max", successCost: 9 });
+      const bare = entry("alpha-2", "alpha", 1.5, null, { effort: "medium" });
+      expect(priced(low, max, bare)(bare)).toBe(9);
+      const costOnly = entry("alpha-2", "alpha", 1.7, 4, { effort: "max" });
+      expect(priced(low, costOnly, bare)(bare)).toBe(4);
+      expect(ownCost(bare)).toBeNull();
+    });
+
+    it("weighs a model with no price at all as the median, 1", () => {
+      const bare = entry("delta-1", "delta", 0.6, null);
+      expect(priced(bare, entry("alpha-2", "alpha", 1.6, 8))(bare)).toBe(1);
+    });
+
+    it("clamps a zero or negative price to 1e-6", () => {
+      const zero = entry("alpha-2", "alpha", 1.6, 0);
+      const negative = entry("beta-2", "beta", 1.5, -2);
+      const price = priced(zero, negative);
+      expect(price(zero)).toBe(1e-6);
+      expect(price(negative)).toBe(1e-6);
+      expect(ownCost(zero)).toBe(0);
+    });
+
+    it("takes no malformed price for one: undefined, NaN or Infinity", () => {
+      // A hand-made HERDR_SWARM_TIERS is not checked: these are read as no price.
+      const malformed = [undefined, Number.NaN, Number.POSITIVE_INFINITY].map((bad, i) =>
+        entry("alpha-2", "alpha", 1.6, bad as unknown as number, { effort: `bad-${i}` }),
+      );
+      const good = entry("alpha-2", "alpha", 1.7, 4, { effort: "max" });
+      const badSuccess = entry("alpha-2", "alpha", 1.5, 2, {
+        effort: "low",
+        successCost: Number.NaN,
+      });
+      const price = priced(...malformed, good, badSuccess);
+      for (const e of malformed) {
+        expect(ownCost(e)).toBeNull();
+        expect(price(e)).toBe(4);
+      }
+      // A NaN successCost falls back to the entry's own cost.
+      expect(ownCost(badSuccess)).toBe(2);
+      expect(price(badSuccess)).toBe(2);
+      expect(price(good)).toBe(4);
+      // With nothing finite for the model, the median, not NaN.
+      const alone = priced(...malformed);
+      for (const e of malformed) expect(alone(e)).toBe(1);
+      // And picks over such a table still draw between the models by finite weights.
+      const mixed = { ...file, entries: [...malformed, good, entry("beta-2", "beta", 1.6, 2)] };
+      const rows = standings(mixed, { level: "strong", random: seeded(3) }, 200);
+      expect(rows.reduce((sum, row) => sum + row.share, 0)).toBeCloseTo(1);
+      expect(new Set(rows.map((row) => row.model))).toEqual(new Set(["alpha-2", "beta-2"]));
+    });
+  });
+
+  it("stands a model at its cheapest finite-priced effort when another's price is malformed", () => {
+    // `high` is listed first: a NaN successCost taken for a price would order as neither
+    // cheaper nor dearer, and the first entry would stand by default.
+    for (const bad of [Number.NaN, Number.POSITIVE_INFINITY]) {
+      const high = entry("omega-1", "omega", 1.6, 1, {
+        effort: "high",
+        error: 0,
+        successCost: bad,
+      });
+      const low = entry("omega-1", "omega", 1.5, 0.5, {
+        effort: "low",
+        error: 0,
+        successCost: 0.4,
+      });
+      const exact: TiersFile = { ...file, entries: [high, low] };
+      for (const seed of [1, 2, 3]) {
+        const { picks } = select(exact, { level: "cheap", random: seeded(seed) });
+        expect(picks.map((e) => e.effort)).toEqual(["low"]);
+      }
+    }
   });
 });
 

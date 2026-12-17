@@ -51,7 +51,8 @@
   cost and cost per passed task), `floorAbility`, `similarity` and the file's shape
   (`TiersFile`, `TierEntry`). `select.ts`: `LEVELS`, `parseLevel`, `select` (a pick at a
   level: `count`, `avoid`, `fast`, `available`), `standings` (the share of picks of each
-  model at each effort) and `levelsOf` (the level each entry measures at). See "Model selection" in `docs/design.md`.
+  model at each effort), `levelsOf` (the level each entry measures at), `ownCost` (an
+  entry's own finite price) and `pricer` (the price a pick weighs an entry by). See "Model selection" in `docs/design.md`.
 - `rpc-server.ts`: the bridge's TCP line-JSON-RPC server: token auth,
   broadcast.
 - `state.ts`: the merged session snapshot (`State`, `Entry`, `Shepherd`,

@@ -62,16 +62,19 @@ beforeAll(async () => {
     path.join(sb.dir, "remotes.json"),
     JSON.stringify({ lab: { url: "http://127.0.0.1:1", token: "t" } }),
   );
-  // A model table of the fake agent's three models: `large` leads, and is surest at `high`.
-  const entry = (model: string, effort: string, ability: number, cost: number) => ({
+  // A model table of the fake agent's three models: `large` leads, and is surest at `high`;
+  // `medium` at `low` has no price, so a pick weighs it by `medium`'s dearest, 2 (not the
+  // median, 1, that a model with no price at all is weighed by).
+  const entry = (model: string, effort: string, ability: number, cost: number | null) => ({
     model,
     name: model,
     lab: `${model}-lab`,
     effort,
     ability,
-    // `large` is surest at `high`; `small` sure enough that no draw takes it under the floor,
-    // so the picks below are exact.
-    error: effort === "high" || model === "small" ? 0.05 : 0.15,
+    // `large` is surest at `high`, and far enough over the floor that no draw (never more than
+    // about 7.4 errors off) takes it under; `medium` and `small` are near enough that one
+    // could, so they are exact: the picks below are exact.
+    error: model !== "large" ? 0 : effort === "high" ? 0.05 : 0.15,
     cost,
     successCost: null,
     latency: null,
@@ -95,7 +98,8 @@ beforeAll(async () => {
       entries: [
         entry("large", "unknown", 1.6, 4),
         entry("large", "high", 1.6, 5),
-        entry("medium", "unknown", 1.0, 1),
+        entry("medium", "unknown", 1.0, 2),
+        entry("medium", "low", 0.98, null),
         entry("small", "unknown", 0.5, 0.1),
         entry("elsewhere", "unknown", 3, 1),
       ],
@@ -294,11 +298,32 @@ describe("herdr-swarm mcp", () => {
       key: "large",
       level: "frontier",
       measuredAt: "high",
+      cost: 5,
+      weighedCost: 5,
+      costGuessed: false,
     });
     expect(fake.get(child.terminal)!.argv).toEqual(
       expect.arrayContaining(["fake", "--model=large", "--effort=high"]),
     );
     await call("kill", { terminal: child.terminal });
+    // An unpriced pick says what it was weighed by: its model's dearest price, a guess.
+    const guessed = await call("spawn", {
+      level: "cheap",
+      avoid: ["large", "small"],
+      strict: true,
+      name: "guessed",
+    });
+    expect(guessed.isError).toBeFalsy();
+    const unpriced = guessed.structuredContent as { terminal: string; picked: object };
+    expect(unpriced.picked).toMatchObject({
+      model: "medium",
+      effort: "low",
+      measuredAt: "low",
+      cost: null,
+      weighedCost: 2,
+      costGuessed: true,
+    });
+    await call("kill", { terminal: unpriced.terminal });
 
     // Several at once, each another model; an unstated effort runs at one the agent offers.
     const picks = (await call("pick_models", { level: "cheap", count: 5 })).structuredContent as {
@@ -312,6 +337,17 @@ describe("herdr-swarm mcp", () => {
     expect(picks.picks.find((p) => p.key === "small")).toMatchObject({
       effort: "medium",
       measuredAt: "unknown",
+      cost: 0.1,
+      weighedCost: 0.1,
+      costGuessed: false,
+    });
+    // `medium`'s cheapest effort has no price: weighed as its dearest sibling, 2.
+    expect(picks.picks.find((p) => p.key === "medium")).toMatchObject({
+      effort: "low",
+      measuredAt: "low",
+      cost: null,
+      weighedCost: 2,
+      costGuessed: true,
     });
     // Named under another spelling, a model to avoid is still found.
     const unlike = (

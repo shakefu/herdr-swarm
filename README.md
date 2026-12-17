@@ -657,11 +657,11 @@ run, the best first, with its level, the agent, the effort that would be
 set, and its measured ability and cost. With `--level` it picks, as
 `spawn --level` would, and starts nothing: `--count N` for several unlike
 models, `--avoid MODEL,...`, `--fast`. `--json` gives the rows, or
-`{level, picks, short, avoidIgnored, alikeRepeated}`. Where no benchmark
-priced an entry, the COST column shows the guess a pick weighs it by,
-marked `~` (the model's dearest known price, or 1, the median model's,
-when it has none); in the JSON `cost` is then null, `weighedCost` the
-guess and `costGuessed` true.
+`{level, picks, short, avoidIgnored, alikeRepeated}`. In the JSON
+`weighedCost` is the price a pick under `frontier` weighs an entry by,
+never under 1e-6: its own `cost`, else the model's dearest known price,
+else 1, the median model's. `costGuessed` is true when `cost` is null,
+and the COST column then shows `weighedCost` marked `~`, not `-`.
 
 ### `herdr-swarm ls [--json] [--all]`
 
@@ -965,7 +965,7 @@ them to the agent at all.
 
 | Tool                | Input                                                                                                                       | Result                                                                                                    |
 | ------------------- | --------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
-| `spawn`             | `agent` or `template`, `task?`, `name?`, `cwd?`, `permissions?`, `model?`, `effort?`, `level?` (with `avoid?`, `strict?`, `fast?`, `resellers?`), `show?`, `notify?`, `outlive?`, `on?` | `{terminal, agent, name, parent, cwd, permissions, model?, effort?, template?, firstMessage?, warnings?}`; returns at once |
+| `spawn`             | `agent` or `template`, `task?`, `name?`, `cwd?`, `permissions?`, `model?`, `effort?`, `level?` (with `avoid?`, `strict?`, `fast?`, `resellers?`), `show?`, `notify?`, `outlive?`, `on?` | `{terminal, agent, name, parent, cwd, permissions, model?, effort?, template?, firstMessage?, picked?, warnings?}`; returns at once; `picked` (with `level`) is a `pick_models` pick plus its `level` |
 | `pick_models`       | `level`, `count?`, `avoid?`, `strict?`, `fast?`, `resellers?`, `agent?` | `{level, picks: [{agent, model, effort, key, name, lab, measuredAt, ability, error, cost, weighedCost, costGuessed}], short, avoidIgnored, alikeRepeated, outOfTokens?}`; starts nothing |
 | `prompt`            | `terminal`, `text`                                                                                                          | `{turn}` (bridge) or hc's `{started, status, turn}`                                                       |
 | `wait`              | `terminal` or `terminals[]`, `timeoutSeconds?` (default 600, capped; see below)                                             | `{settled, reason, status, stopReason, turn, reply, pendingPermissions, exit}`                            |

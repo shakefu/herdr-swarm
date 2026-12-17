@@ -24,6 +24,7 @@ import { labKey, modelKey } from "./tiers/fit.ts";
 import {
   LEVELS,
   levelsOf,
+  ownCost,
   parseLevel,
   pricer,
   select,
@@ -215,11 +216,11 @@ export interface Run {
   /** Dollars of a task against the median model's (1 is the median); null when no benchmark priced it. */
   cost: number | null;
   /**
-   * What a pick weighs this entry by: `cost` where there is one, else a guess (the model's
-   * dearest known price, or 1 when it has none). Never null.
+   * The price a pick under `frontier` weighs this entry by, never under 1e-6: `cost` where
+   * there is one, else the model's dearest known price, else 1.
    */
   weighedCost: number;
-  /** true: no benchmark priced this entry, and `weighedCost` is that guess. */
+  /** true when `cost` is null, so `weighedCost` is a guess. */
   costGuessed: boolean;
 }
 
@@ -256,7 +257,7 @@ function runOf(
   effort: string | null,
   priceOf: (entry: TierEntry) => number,
 ): Run {
-  const cost = entry.successCost ?? entry.cost;
+  const cost = ownCost(entry);
   return {
     agent: offer.agent,
     model: offer.value,
