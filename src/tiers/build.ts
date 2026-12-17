@@ -236,7 +236,13 @@ export function byFamily(source: Table, scaled: boolean, minUnits: number): Tabl
   return out;
 }
 
-export const ABILITY = { minUnits: 8, minBenches: 4, scaled: true };
+export const ABILITY = {
+  minUnits: 8,
+  minBenches: 4,
+  scaled: true,
+  family: familyOf,
+  prior: 0.5,
+};
 
 /**
  * The spread of each unit's ability over `opts.bootstrap` fits, each on as
@@ -245,25 +251,35 @@ export const ABILITY = { minUnits: 8, minBenches: 4, scaled: true };
  * a round (too few of its families drawn, or one family only) has no value
  * for that round.
  */
-export function errors(families: Table, opts: BuildOptions): Map<string, number> {
-  const names = [...new Set([...families.values()].flatMap((row) => [...row.keys()]))].sort();
+export function errors(benches: Table, opts: BuildOptions): Map<string, number> {
+  const names = [
+    ...new Set([...benches.values()].flatMap((row) => [...row.keys()].map(familyOf))),
+  ].sort();
+  // A drawn family brings all its columns; drawn twice, it is two families of the same columns.
+  const again = {
+    ...ABILITY,
+    family: (bench: string): string =>
+      familyOf(bench.replace(/#\d+$/, "")) + bench.slice(bench.lastIndexOf("#")),
+  };
   const random = seeded(opts.seed);
   const draws = new Map<string, number[]>();
   for (let round = 0; round < opts.bootstrap; round++) {
     const drawn = names.map(() => names[Math.floor(random() * names.length)] ?? "");
     const resampled: Table = new Map();
-    for (const [unit, row] of families) {
+    for (const [unit, row] of benches) {
       const copy = new Map<string, number>();
+      const mine = new Set([...row.keys()].map(familyOf));
       drawn.forEach((family, i) => {
-        const value = row.get(family);
-        if (value !== undefined) copy.set(`${family}#${i}`, value);
+        if (!mine.has(family)) return;
+        for (const [bench, value] of row)
+          if (familyOf(bench) === family) copy.set(`${bench}#${i}`, value);
       });
       // A family drawn four times is still one family, and a unit placed by one family alone
       // can land anywhere: the scale is set over all units, so a few such moved every ability.
-      const distinct = new Set(drawn.filter((family) => row.has(family))).size;
+      const distinct = new Set(drawn.filter((family) => mine.has(family))).size;
       if (distinct >= 2) resampled.set(unit, copy);
     }
-    for (const [unit, value] of fitFactor(resampled, ABILITY).score)
+    for (const [unit, value] of fitFactor(resampled, again).score)
       draws.set(unit, [...(draws.get(unit) ?? []), value]);
   }
   const out = new Map<string, number>();
@@ -325,11 +341,7 @@ export function buildEntries(
   const recent = distinct(
     loaded.observations.filter((o) => (released.get(o.model) ?? "") >= opts.since),
   );
-  const scores = byFamily(
-    table(recent, (o) => (o.raw ? o.score : logit(o.score))),
-    true,
-    ABILITY.minUnits,
-  );
+  const scores = table(recent, (o) => (o.raw ? o.score : logit(o.score)));
   const ability = fitFactor(scores, ABILITY);
   const offsets = { minUnits: 6, scaled: false };
   const priced = (pick: (o: Observation) => number | undefined, from = recent): Table =>
@@ -350,32 +362,35 @@ export function buildEntries(
     priced((o) => (o.latency ? Math.log10(o.latency) : undefined)),
     { ...offsets, minBenches: 3 },
   );
-  // Of the units and families the fit placed, and no others: one it left out for too few
-  // observations would still enter a resampled fit, or count as a second distinct family.
-  const fitted: Table = new Map(
-    [...scores]
-      .filter(([unit]) => ability.score.has(unit))
-      .map(([unit, row]) => [unit, new Map([...row].filter(([f]) => ability.loading.has(f)))]),
+  // Of the units the fit placed, and no others: one it left out for too few families would
+  // still enter a resampled fit, and move every other unit's place in it.
+  const spread = errors(
+    new Map(
+      [...scores].flatMap(([unit, row]): Array<[string, Map<string, number>]> =>
+        ability.score.has(unit)
+          ? [[unit, new Map([...row].filter(([bench]) => ability.loading.has(bench)))]]
+          : [],
+      ),
+    ),
+    opts,
   );
-  const spread = errors(fitted, opts);
   const units = [...ability.score.keys()];
   // What one result scatters around its unit's ability, over every result there is.
   const misses = [...ability.residual.values()].flatMap((row) => [...row.values()]);
   const scatter = misses.reduce((a, r) => a + r * r, 0) / Math.max(misses.length, 1);
   /**
-   * Two things make an ability unsure, and they add. Which benchmarks were
-   * run: the spread over the resampled fits. And how few: a unit on four
-   * results is pinned no better than four noisy readings allow, however
-   * well those four agree with each other across resamples.
+   * Two things make an ability unsure. Which benchmarks were run: the
+   * spread over the resampled fits. And how few: a unit on four results is
+   * pinned no better than four noisy readings allow, however well those
+   * four agree with each other across resamples. The error is the larger
+   * of the two, not their sum: both measure the same noise in the results,
+   * and summed they came out a third too wide against held-out results.
    */
   const errorOf = (unit: string): number | null => {
     const resampled = spread.get(unit);
     if (resampled === undefined) return null;
-    const weight = [...(ability.residual.get(unit)?.keys() ?? [])].reduce(
-      (a, bench) => a + (ability.loading.get(bench) ?? 1) ** 2,
-      0,
-    );
-    return Math.sqrt(resampled ** 2 + scatter / Math.max(weight, 1e-9));
+    const weight = ability.weight.get(unit) ?? 0;
+    return Math.max(resampled, Math.sqrt(scatter / Math.max(weight, 1e-9)));
   };
   const against = (fit: typeof cost): number =>
     median(units.flatMap((u) => (fit.score.has(u) ? [fit.score.get(u) ?? 0] : [])));
@@ -471,7 +486,7 @@ async function main(): Promise<void> {
       out: { type: "string", default: "data/tiers.json" },
       since: { type: "string" },
       bootstrap: { type: "string", default: "100" },
-      "floor-share": { type: "string", default: "0.15" },
+      "floor-share": { type: "string", default: "0.13" },
       strict: { type: "boolean" },
     },
   });

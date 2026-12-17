@@ -47,7 +47,7 @@
   `parseOpenrouter`, `parseTau`, `parseVectara`, `parseMazur`,
   `parseSimplebench`), with `parseCsv` and `nameEffort`.
   `build.ts`: what `script/tiers` runs to write `data/tiers.json`:
-  `buildEntries` (results merged by family, ability, bootstrap error,
+  `buildEntries` (benchmarks as columns weighted by family, ability, bootstrap error,
   cost and cost per passed task), `floorAbility`, `similarity` and the file's shape
   (`TiersFile`, `TierEntry`). `select.ts`: `LEVELS`, `parseLevel`, `select` (a pick at a
   level: `count`, `avoid`, `fast`, `available`), `standings` (the share of picks of each
