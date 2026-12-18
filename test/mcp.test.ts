@@ -194,6 +194,76 @@ describe("herdr-swarm mcp", () => {
     expect(instructions).toContain("- lab: http://127.0.0.1:1");
   }, 20_000);
 
+  it("shows agent records and remotes in guide as plain lines: no escape, no break", async () => {
+    // A HOME of its own, whose record of the fake agent offers models with escapes and breaks.
+    const home = path.join(sb.dir, "evil-home");
+    const agents = path.join(home, ".herdr", "swarm", "agents");
+    mkdirSync(agents, { recursive: true });
+    const values = (...v: string[]) => v.map((value) => ({ value, name: value }));
+    writeFileSync(
+      path.join(agents, "fake.json"),
+      JSON.stringify({
+        agent: "fake",
+        version: null,
+        at: 0,
+        config: [
+          {
+            id: "model",
+            name: "Model",
+            category: "model",
+            type: "select",
+            current: "plain",
+            options: values(
+              "\x1b[31mred\x1b[0m",
+              "\x1b]7501;state=done:app=x\x07osc",
+              "\x1b]8;;https://evil.test\x1b\\link\x1b]8;;\x1b\\",
+              "two\nlines\r\n- injected: line",
+              "nul\x00del\x7fc1\u009b2J±é",
+              // A CSI cut short at the end of a value must not eat the `, ` and the next value.
+              "sonnet\x1b[31",
+              "opus",
+            ),
+          },
+          {
+            id: "reasoning",
+            name: "Reasoning",
+            category: "thought_level",
+            type: "select",
+            current: "low",
+            options: values("low\x1b[2K", "high\tmax"),
+          },
+        ],
+      }),
+    );
+    const remotes = path.join(sb.dir, "evil-remotes.json");
+    writeFileSync(
+      remotes,
+      JSON.stringify({
+        "lab\x1b[1A": { url: "http://127.0.0.1:1/\x1b]0;title\x07\npath" },
+        // A CSI cut short at the end of a name must not eat the `: ` and the URL.
+        "edge\x1b[31": { url: "http://127.0.0.1:2" },
+      }),
+    );
+    const evil = new Client({ name: "mcp-test-evil", version: "0.0.0" });
+    await evil.connect(serverTransport({ HOME: home, HERDR_SWARM_REMOTES: remotes }));
+    try {
+      const res = (await evil.callTool({ name: "guide", arguments: {} })) as ToolResult;
+      const guide = (res.structuredContent as { guide: string }).guide;
+      // eslint-disable-next-line no-control-regex -- checking no control character is left
+      expect(guide).not.toMatch(/[\x00-\x09\x0b-\x1f\x7f-\x9f]/);
+      expect(guide).not.toMatch(/\[31m|\[0m|7501|8;;|\[2K|\[1A/);
+      expect(guide).toContain(
+        "- fake (model: red, osc, link, two lines - injected: line, nuldelc1±é, sonnet31, opus; effort: low, high max)",
+      );
+      expect(guide).not.toContain("sonnetpus");
+      expect(guide).not.toMatch(/^- injected/m);
+      expect(guide).toContain("- lab: http://127.0.0.1:1/ path");
+      expect(guide).toContain("- edge31: http://127.0.0.1:2");
+    } finally {
+      await evil.close().catch(() => undefined);
+    }
+  }, 20_000);
+
   it("reaches the A2A client through remotes, delegate and delegate_cancel", async () => {
     const listed = await call("remotes");
     expect(listed.isError).toBeFalsy();

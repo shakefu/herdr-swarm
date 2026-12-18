@@ -3,8 +3,9 @@ import { describe, expect, it } from "vitest";
 import type { AgentCache } from "../src/agents.ts";
 import {
   effortFor,
-  formatRuns,
+  formatLimits,
   formatRunnable,
+  formatRuns,
   namedModels,
   offersOf,
   pickRuns,
@@ -12,6 +13,7 @@ import {
   tableModel,
   type PickRequest,
   type Run,
+  type Runnable,
 } from "../src/levels.ts";
 import type { TierEntry, TiersFile } from "../src/tiers/build.ts";
 import { seeded } from "../src/tiers/fit.ts";
@@ -438,5 +440,77 @@ describe("levels", () => {
     const table = formatRuns(rows);
     expect(table).not.toMatch(/NaN|undefined/);
     expect(table.match(/~0\.40/g)).toHaveLength(2);
+  });
+});
+
+describe("the listings of picks and limits", () => {
+  const run = (agent: string, model: string): Run => ({
+    agent,
+    model,
+    effort: "high\x1b[2K",
+    key: "glm-5-3",
+    name: "GLM 5.3",
+    lab: "zhipu",
+    measuredAt: "high",
+    ability: 0.9,
+    error: 0.1,
+    cost: 0.4,
+    weighedCost: 0.4,
+    costGuessed: false,
+    costBasis: "measured",
+  });
+
+  it("shows an agent's model strings as one plain line each, aligned", () => {
+    const evil = run(
+      "\x1b]7501;state=done:app=x\x07evil",
+      "\x1b[31mzai/glm-5.3\x1b[0m\n\x1b]8;;https://x.test\x1b\\link\x1b]8;;\x1b\\\r\u009b2J",
+    );
+    const table = formatRuns([evil, run("opencode", "zai/glm-5.3")]);
+    // eslint-disable-next-line no-control-regex -- checking no control character is left
+    expect(table).not.toMatch(/[\x00-\x09\x0b-\x1f\x7f-\x9f]/);
+    expect(table).not.toMatch(/\[31m|\[0m|7501|8;;/);
+    const lines = table.split("\n");
+    expect(lines).toHaveLength(3);
+    expect(lines[1]).toMatch(
+      /^evil\s+zai\/glm-5\.3 link \s+high\s+glm-5-3\s+high\s+0\.90 ±0\.10\s+0\.40$/,
+    );
+    // Every row puts each column at the header's offset.
+    const at = (line: string, text: string) => line.indexOf(text);
+    expect(at(lines[1]!, "glm-5-3 ")).toBe(at(lines[0]!, "KEY"));
+    expect(at(lines[2]!, "glm-5-3 ")).toBe(at(lines[0]!, "KEY"));
+    expect(at(lines[2]!, "high")).toBe(at(lines[0]!, "EFFORT"));
+
+    const rows: Runnable[] = [{ ...evil, level: "strong" }];
+    const listed = formatRunnable(rows).split("\n");
+    expect(listed).toHaveLength(2);
+    expect(listed[1]).toMatch(/^strong\s+evil\s+zai\/glm-5\.3 link /);
+    // eslint-disable-next-line no-control-regex -- checking no control character is left
+    expect(listed.join("")).not.toMatch(/[\x00-\x1f\x7f-\x9f]/);
+  });
+
+  it("shows a limit's agent and scope as plain text", () => {
+    const until = Date.UTC(2026, 11, 11, 15, 0);
+    const text = formatLimits([
+      { agent: "opencode\x1b[2J", scope: "zai\nplan\x07", at: 0, until, message: "" },
+    ]);
+    expect(text).toBe("opencode (zai plan) until 2026-12-11 15:00 UTC");
+  });
+
+  it("keeps the text after an agent or scope whose escape is cut short", () => {
+    const until = Date.UTC(2026, 11, 11, 15, 0);
+    // Joined first, `\x1b[31 (` or `\x1b[31 u` would read as one CSI and lose ` (z` or ` u`.
+    expect(
+      formatLimits([
+        { agent: "opencode\x1b[31", scope: "zai", at: 0, until, message: "" },
+        { agent: "claude-acp", scope: "anthropic\x1b[31", at: 0, until, message: "" },
+        { agent: "sonnet\x1b[31", scope: null, at: 0, until, message: "" },
+        { agent: "opus", scope: null, at: 0, until, message: "" },
+      ]),
+    ).toBe(
+      "opencode31 (zai) until 2026-12-11 15:00 UTC, " +
+        "claude-acp (anthropic31) until 2026-12-11 15:00 UTC, " +
+        "sonnet31 until 2026-12-11 15:00 UTC, " +
+        "opus until 2026-12-11 15:00 UTC",
+    );
   });
 });
