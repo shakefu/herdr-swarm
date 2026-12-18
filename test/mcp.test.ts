@@ -1,4 +1,4 @@
-import { mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { Client } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
@@ -148,6 +148,13 @@ describe("herdr-swarm mcp", () => {
         "wait",
       ].sort(),
     );
+    const pickDescription = tools.find((t) => t.name === "pick_models")!.description!;
+    expect(pickDescription.length).toBeLessThan(2000);
+    expect(pickDescription).toContain(
+      "costBasis is measured, model-dearest or median respectively.",
+    );
+    expect(pickDescription).toContain("neutral default");
+    expect(pickDescription).toContain("not a cost estimate");
     const spawn = tools.find((t) => t.name === "spawn")!;
     expect(spawn.description).toContain("Returns at once");
     expect(spawn.inputSchema).toMatchObject({ type: "object" });
@@ -285,6 +292,40 @@ describe("herdr-swarm mcp", () => {
     expect(fake.get("lab/t1")!.state).toBe("finished");
   }, 30_000);
 
+  it("returns the neutral median basis from pick_models and spawn", async () => {
+    const tiersPath = path.join(sb.dir, "tiers.json");
+    const original = readFileSync(tiersPath, "utf8");
+    const table = JSON.parse(original) as {
+      entries: Array<{ model: string; cost: number | null }>;
+    };
+    // Keep a single eligible model with exact ability: no draw can change the result.
+    for (const entry of table.entries) if (entry.model === "small") entry.cost = null;
+    writeFileSync(tiersPath, JSON.stringify(table));
+    try {
+      const args = { level: "cheap", avoid: ["large", "medium"], strict: true };
+      const expected = {
+        model: "small",
+        cost: null,
+        weighedCost: 1,
+        costGuessed: true,
+        costBasis: "median",
+      };
+      const result = await call("pick_models", args);
+      expect(result.isError).toBeFalsy();
+      expect(result.structuredContent).toMatchObject({ picks: [expected], short: 0 });
+      const spawned = await call("spawn", args);
+      expect(spawned.isError).toBeFalsy();
+      const child = spawned.structuredContent as { terminal: string; picked: object };
+      try {
+        expect(child.picked).toMatchObject(expected);
+      } finally {
+        await call("kill", { terminal: child.terminal });
+      }
+    } finally {
+      writeFileSync(tiersPath, original);
+    }
+  });
+
   it("spawns at a level: the model and the effort are picked from what the agents here offer", async () => {
     // `elsewhere` leads the table and no agent here offers it: the frontier is the best of what does.
     const spawned = await call("spawn", { level: "frontier", name: "best" });
@@ -301,6 +342,7 @@ describe("herdr-swarm mcp", () => {
       cost: 5,
       weighedCost: 5,
       costGuessed: false,
+      costBasis: "measured",
     });
     expect(fake.get(child.terminal)!.argv).toEqual(
       expect.arrayContaining(["fake", "--model=large", "--effort=high"]),
@@ -322,6 +364,7 @@ describe("herdr-swarm mcp", () => {
       cost: null,
       weighedCost: 2,
       costGuessed: true,
+      costBasis: "model-dearest",
     });
     await call("kill", { terminal: unpriced.terminal });
 
@@ -340,6 +383,7 @@ describe("herdr-swarm mcp", () => {
       cost: 0.1,
       weighedCost: 0.1,
       costGuessed: false,
+      costBasis: "measured",
     });
     // `medium`'s cheapest effort has no price: weighed as its dearest sibling, 2.
     expect(picks.picks.find((p) => p.key === "medium")).toMatchObject({
@@ -348,6 +392,7 @@ describe("herdr-swarm mcp", () => {
       cost: null,
       weighedCost: 2,
       costGuessed: true,
+      costBasis: "model-dearest",
     });
     // Named under another spelling, a model to avoid is still found.
     const unlike = (

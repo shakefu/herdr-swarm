@@ -26,7 +26,8 @@ import {
   levelsOf,
   ownCost,
   parseLevel,
-  pricer,
+  pricerDetail,
+  type CostBasis,
   select,
   type LevelName,
   type Request,
@@ -220,7 +221,9 @@ export interface Run {
    * there is one, else the model's dearest known price, else 1.
    */
   weighedCost: number;
-  /** true when `cost` is null, so `weighedCost` is a guess. */
+  /** Where the weighed price comes from; median is a neutral default. */
+  costBasis: CostBasis;
+  /** true when `cost` is null, for either fallback. */
   costGuessed: boolean;
 }
 
@@ -255,9 +258,10 @@ function runOf(
   entry: TierEntry,
   offer: Offer,
   effort: string | null,
-  priceOf: (entry: TierEntry) => number,
+  priceOf: ReturnType<typeof pricerDetail>,
 ): Run {
   const cost = ownCost(entry);
+  const price = priceOf(entry);
   return {
     agent: offer.agent,
     model: offer.value,
@@ -269,7 +273,8 @@ function runOf(
     ability: entry.ability,
     error: entry.error,
     cost,
-    weighedCost: priceOf(entry),
+    weighedCost: price.weighedCost,
+    costBasis: price.basis,
     costGuessed: cost === null,
   };
 }
@@ -317,7 +322,7 @@ export function pickRuns(
     ...(request.agents ? { eligible: (entry: TierEntry) => ways(entry).length > 0 } : {}),
     random,
   });
-  const priceOf = pricer(file);
+  const priceOf = pricerDetail(file);
   const runs = selection.picks.flatMap((entry) => {
     const all = ways(entry);
     const direct = all.filter((way) => way.offer.direct);
@@ -350,7 +355,7 @@ export function runnable(file: TiersFile, all: Offer[], resellers = false): Runn
   const stated = measured(file);
   const can = (entry: TierEntry): boolean =>
     offers.some((offer) => effortFor(entry, offer, stated) !== undefined);
-  const priceOf = pricer(file);
+  const priceOf = pricerDetail(file);
   const rows: Runnable[] = [];
   for (const { entry, level } of levelsOf(file, can)) {
     if (!level) continue;
@@ -450,8 +455,10 @@ function runCells(run: Run): string[] {
     run.key,
     run.measuredAt === "unknown" ? "unstated" : run.measuredAt,
     `${cell(run.ability, 2)} ±${cell(run.error, 2)}`,
-    // An unpriced entry shows the guess it is weighed by, marked: `-` read as free.
-    run.costGuessed ? `~${cell(run.weighedCost, 2)}` : cell(run.cost, 2),
+    // Distinguish a model's known price from the neutral default.
+    run.costBasis === "measured"
+      ? cell(run.cost, 2)
+      : `${run.costBasis === "model-dearest" ? "~" : "?"}${cell(run.weighedCost, 2)}`,
   ];
 }
 

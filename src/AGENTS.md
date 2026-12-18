@@ -30,7 +30,8 @@
   `effortFor` (the effort to set for an entry), `pickRuns` and
   `runnable`, and over the agents installed here `pickHere` and
   `pickForSpawn`. Uses `agents.ts`, `state.ts`, `util.ts` and `tiers/`;
-  `cli.ts` and `mcp.ts` use it.
+  `cli.ts` and `mcp.ts` use it. `Run.costBasis`: `measured`,
+  `model-dearest` (`~2.27`) or `median` (`?1.00`, neutral default).
 - `limits.ts`: agents out of tokens: `limitIn` and `turnLimit` (read it
   from an error or a short reply), the marks in
   `~/.herdr/swarm/limits/<agent>.json` (`markLimited`, `clearLimited`,
@@ -52,7 +53,8 @@
   (`TiersFile`, `TierEntry`). `select.ts`: `LEVELS`, `parseLevel`, `select` (a pick at a
   level: `count`, `avoid`, `fast`, `available`), `standings` (the share of picks of each
   model at each effort), `levelsOf` (the level each entry measures at), `ownCost` (an
-  entry's own finite price) and `pricer` (the price a pick weighs an entry by). See "Model selection" in `docs/design.md`.
+  entry's own finite price), `pricer` (the numeric weight price) and
+  `pricerDetail` (that price with its `CostBasis`). See "Model selection" in `docs/design.md`.
 - `rpc-server.ts`: the bridge's TCP line-JSON-RPC server: token auth,
   broadcast.
 - `state.ts`: the merged session snapshot (`State`, `Entry`, `Shepherd`,
