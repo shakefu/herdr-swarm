@@ -163,7 +163,9 @@
   `~/.herdr/swarm/agents/<agent>.json`. `paths.ts`: config, remotes, token
   and agent-record paths, and `ensureNodeOnPath`, the running node's
   directory on `PATH` (in front of a `node` that cannot start in the agent's folder, for `run`). `version.ts`. `util.ts`: `errorMessage`,
-  `toError`, `tokenMatches`, `positiveNumber`, `printJson`, `formatTable`, `tailChars`, `withTimeout`,
+  `toError`, `tokenMatches`, `positiveNumber`, `printJson`, `printable` (text from elsewhere as one
+  plain line: escape sequences, C0 and C1 controls out, breaks to a space), `formatTable` (every cell
+  `printable` before it is measured), `tailChars`, `withTimeout`,
   `writePrivateFile` (every token and record this tool writes), `withFileLock` (a read and write of one, with no other bridge's between), `sleep`.
 
 ## Conventions
@@ -203,6 +205,9 @@
 - A bridge reports status only through `report()` (OSC 7501 on stdout plus
   the `status` notification). Agent text is stripped of control characters
   before it reaches the PTY so an agent cannot forge a report.
+- Text from outside this process shown as a table or a `guide` line (agent records, templates,
+  machines, remotes, limit marks) goes through `printable`: `formatTable` does it per cell, and
+  each `guide` list line and `formatLimits` mark is passed through it. A new listing does the same.
 - Every exit path of the bridge removes its token file and clears its
   status; add new cleanup to the shared close path (`beginClose` for what
   must start at once, `finish` for the end), not to one signal.

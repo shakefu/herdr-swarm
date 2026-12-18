@@ -17,7 +17,7 @@ import bundled from "../data/tiers.json" with { type: "json" };
 import { listAgents, modelEfforts, readAgentCache, type AgentCache } from "./agents.ts";
 import { limitOn, limitsOf, resold, scopeOf, type Limit } from "./limits.ts";
 import { findConfigOption } from "./state.ts";
-import { formatTable } from "./util.ts";
+import { formatTable, printable } from "./util.ts";
 import type { TierEntry, TiersFile } from "./tiers/build.ts";
 import { DEFAULTS } from "./tiers/efforts.ts";
 import { labKey, modelKey } from "./tiers/fit.ts";
@@ -162,9 +162,10 @@ export function localLimits(): Limit[] {
 /** `claude-acp until 2026-12-11 15:00 UTC`, per mark. */
 export function formatLimits(limits: Limit[]): string {
   return limits
-    .map(
-      (limit) =>
+    .map((limit) =>
+      printable(
         `${limit.agent}${limit.scope ? ` (${limit.scope})` : ""} until ${new Date(limit.until).toISOString().slice(0, 16).replace("T", " ")} UTC`,
+      ),
     )
     .join(", ");
 }

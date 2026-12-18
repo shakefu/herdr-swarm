@@ -48,7 +48,7 @@ import {
   whoami,
 } from "./swarm.ts";
 import { VERSION } from "./version.ts";
-import { errorMessage } from "./util.ts";
+import { errorMessage, printable } from "./util.ts";
 
 const SERVER_NAME = "herdr-swarm";
 /** A capped `wait` answers this long before the agent's own tool timeout. */
@@ -239,7 +239,7 @@ async function templateLines(): Promise<string[]> {
   try {
     return (await hcTemplates({ timeoutMs: 5000 }))
       .filter((t) => !t.error)
-      .map((t) => `- ${t.name}${t.description ? `: ${t.description}` : ""}`);
+      .map((t) => printable(`- ${t.name}${t.description ? `: ${t.description}` : ""}`));
   } catch {
     return [];
   }
@@ -248,8 +248,8 @@ async function templateLines(): Promise<string[]> {
 /** The machines hc has added here, with their line; fetched once per instructions build. */
 async function machineLines(): Promise<string[]> {
   try {
-    return (await hcMachines({ timeoutMs: 5000 })).map(
-      (m) => `- ${m.name}${m.state ? ` (${m.state})` : ""}${m.host ? `: ${m.host}` : ""}`,
+    return (await hcMachines({ timeoutMs: 5000 })).map((m) =>
+      printable(`- ${m.name}${m.state ? ` (${m.state})` : ""}${m.host ? `: ${m.host}` : ""}`),
     );
   } catch {
     return [];
@@ -275,7 +275,7 @@ function agentLines(): string[] {
           ...(models.length ? [`model: ${shown(models)}`] : []),
           ...(efforts.length ? [`effort: ${shown(efforts)}`] : []),
         ];
-        return `- ${a.name}${parts.length ? ` (${parts.join("; ")})` : ""}`;
+        return printable(`- ${a.name}${parts.length ? ` (${parts.join("; ")})` : ""}`);
       });
   } catch {
     return [];
@@ -289,7 +289,7 @@ function levelLines(): string[] {
     const rows = runnable(file, localOffers(file));
     return LEVELS.flatMap((level) => {
       const models = [...new Set(rows.filter((row) => row.level === level).map((row) => row.key))];
-      return models.length ? [`- ${level}: ${shown(models)}`] : [];
+      return models.length ? [printable(`- ${level}: ${shown(models)}`)] : [];
     });
   } catch {
     return [];
@@ -301,7 +301,7 @@ function remoteLines(): string[] {
   try {
     return Object.entries(loadRemotes())
       .sort(([a], [b]) => a.localeCompare(b))
-      .map(([name, remote]) => `- ${name}: ${remote.url}`);
+      .map(([name, remote]) => printable(`- ${name}: ${remote.url}`));
   } catch {
     return [];
   }
@@ -311,7 +311,7 @@ function remoteLines(): string[] {
 function whereLine(): string {
   const me = whoami();
   return me
-    ? `You run in herdr-core terminal ${me}. Children you spawn get it as their parent and end when your program ends unless outlive is set.`
+    ? `You run in herdr-core terminal ${printable(me)}. Children you spawn get it as their parent and end when your program ends unless outlive is set.`
     : "You are not inside a herdr-core terminal; spawned children have no parent.";
 }
 
@@ -377,7 +377,7 @@ export async function buildGuide(
       : "No other machines are added here (hc machine add).",
     remotes.length
       ? `A2A remotes (delegate with remote; remotes shows their cards): agents outside this Herdr, each task a text in and a text reply out.\n${remotes.join("\n")}`
-      : `No A2A remotes are configured (${remotesFile()}); delegate also takes a URL.`,
+      : `No A2A remotes are configured (${printable(remotesFile())}); delegate also takes a URL.`,
   ];
   return lines.join("\n");
 }

@@ -287,7 +287,12 @@ test holds them to): the agent's own terminal, the workflow in one line,
 the scope of the tools, and a pointer to the `guide` tool. `guide`
 returns the whole text: the rules for the tools, the installed agents
 with their models and efforts, the templates, the machines and the
-remotes, built at each call.
+remotes, built at each call. Each of those lines is text from elsewhere (an
+agent's record, a template file, hc, the remotes file), so it is shown
+through `printable`: escape sequences go whole, every other C0 and C1
+control goes, and a run of tabs and line breaks becomes one space. A
+record cannot add a line to the guide or carry a sequence to a terminal.
+The CLI's tables (`formatTable`) and the out-of-tokens marks do the same.
 
 The split is there because `instructions` do not reach every agent.
 Asked on 2026-11-12 what they could see of a 5,400 character text:

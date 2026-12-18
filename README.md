@@ -961,7 +961,9 @@ sub-agents. Claude Code, Codex and Kimi Code see the tools as
 permission prompt. The `guide` tool tells the agent the rules for the
 tools and what it can spawn: the installed agents (each with the models
 and efforts it offered at its last start, at most twelve of each), the
-templates, the machines and the configured remotes. The server's
+templates, the machines and the configured remotes. Text it and the CLI's
+tables show from records and config files has its control characters and
+escape sequences stripped and its line breaks made spaces. The server's
 instructions are kept short (the agent's terminal, the workflow, the
 scope, "call `guide` first"), because clients cut them or do not show
 them to the agent at all.
