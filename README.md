@@ -657,11 +657,14 @@ run, the best first, with its level, the agent, the effort that would be
 set, and its measured ability and cost. With `--level` it picks, as
 `spawn --level` would, and starts nothing: `--count N` for several unlike
 models, `--avoid MODEL,...`, `--fast`. `--json` gives the rows, or
-`{level, picks, short, avoidIgnored, alikeRepeated}`. In the JSON
+`{level, picks, short, avoidIgnored, alikeRepeated, avoidUnknown}`. In the JSON
 `weighedCost` is the price a pick under `frontier` weighs an entry by,
 never under 1e-6: its own `cost`, else the model's dearest known price,
-else 1, the median model's. `costGuessed` is true when `cost` is null,
-and the COST column then shows `weighedCost` marked `~`, not `-`.
+else 1. `costBasis` names the source: `measured`, `model-dearest` or
+`median`. COST shows these as `2.27`, `~2.27` or `?1.00`.
+`median` is a neutral default when no price is known for the model,
+not a cost estimate. `costGuessed` stays true whenever `cost` is null,
+for both fallbacks.
 
 ### `herdr-swarm ls [--json] [--all]`
 
@@ -966,7 +969,7 @@ them to the agent at all.
 | Tool                | Input                                                                                                                       | Result                                                                                                    |
 | ------------------- | --------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
 | `spawn`             | `agent` or `template`, `task?`, `name?`, `cwd?`, `permissions?`, `model?`, `effort?`, `level?` (with `avoid?`, `strict?`, `fast?`, `resellers?`), `show?`, `notify?`, `outlive?`, `on?` | `{terminal, agent, name, parent, cwd, permissions, model?, effort?, template?, firstMessage?, picked?, warnings?}`; returns at once; `picked` (with `level`) is a `pick_models` pick plus its `level` |
-| `pick_models`       | `level`, `count?`, `avoid?`, `strict?`, `fast?`, `resellers?`, `agent?` | `{level, picks: [{agent, model, effort, key, name, lab, measuredAt, ability, error, cost, weighedCost, costGuessed}], short, avoidIgnored, alikeRepeated, outOfTokens?}`; starts nothing |
+| `pick_models`       | `level`, `count?`, `avoid?`, `strict?`, `fast?`, `resellers?`, `agent?` | `{level, picks: [{agent, model, effort, key, name, lab, measuredAt, ability, error, cost, weighedCost, costGuessed, costBasis}], short, avoidIgnored, alikeRepeated, avoidUnknown, outOfTokens?}`; starts nothing |
 | `prompt`            | `terminal`, `text`                                                                                                          | `{turn}` (bridge) or hc's `{started, status, turn}`                                                       |
 | `wait`              | `terminal` or `terminals[]`, `timeoutSeconds?` (default 600, capped; see below)                                             | `{settled, reason, status, stopReason, turn, reply, pendingPermissions, exit}`                            |
 | `read`              | `terminal`, `turns?` (default 1), `maxChars?` (default 16000)                                                               | `{terminal, text}`: the last turns (bridge) or the screen (`hc read`)                                     |

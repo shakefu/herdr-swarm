@@ -32,6 +32,7 @@ import {
   ownCost,
   parseLevel,
   pricer,
+  pricerDetail,
   select,
   standings,
 } from "../src/tiers/select.ts";
@@ -808,6 +809,38 @@ describe("select", () => {
   describe("pricer", () => {
     const priced = (...entries: TierEntry[]): ((e: TierEntry) => number) =>
       pricer({ ...file, entries });
+
+    it("reports the basis without changing the numeric price", () => {
+      const bare = entry("alpha-2", "alpha", 1.5, null);
+      const cases: Array<[TierEntry[], TierEntry, string, number]> = [];
+      for (const cost of [0, -2, 2.27]) {
+        const measured = { ...bare, cost };
+        cases.push([[measured], measured, "measured", Math.max(cost, 1e-6)]);
+        cases.push([[measured], bare, "model-dearest", Math.max(cost, 1e-6)]);
+      }
+      const success = { ...bare, cost: 2, successCost: 8 };
+      cases.push([[success], success, "measured", 8]);
+      cases.push([[success], bare, "model-dearest", 8]);
+      cases.push([[success], { ...bare, model: "other" }, "median", 1]);
+      const malformed = [null, undefined, NaN, Infinity, -Infinity].flatMap((cost) =>
+        [null, undefined, NaN, Infinity, -Infinity].map((successCost) => ({
+          ...bare,
+          cost: cost as number | null,
+          successCost: successCost as number | null,
+        })),
+      );
+      for (const bad of malformed) {
+        cases.push([malformed, bad, "median", 1]);
+        cases.push([[...malformed, success], bad, "model-dearest", 8]);
+        cases.push([[bad], { ...bad, cost: 2.27 }, "measured", 2.27]);
+        cases.push([[bad], { ...bad, successCost: 3 }, "measured", 3]);
+      }
+      for (const [entries, target, basis, weighedCost] of cases) {
+        const table = { ...file, entries };
+        expect(pricerDetail(table)(target)).toEqual({ basis, weighedCost });
+        expect(pricer(table)(target)).toBe(weighedCost);
+      }
+    });
 
     it("takes successCost over cost", () => {
       const both = entry("alpha-2", "alpha", 1.6, 8, { successCost: 3 });

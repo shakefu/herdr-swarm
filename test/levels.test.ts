@@ -4,6 +4,7 @@ import type { AgentCache } from "../src/agents.ts";
 import {
   effortFor,
   formatRuns,
+  formatRunnable,
   namedModels,
   offersOf,
   pickRuns,
@@ -316,6 +317,35 @@ describe("levels", () => {
     expect(parseLevel("   ")).toBeNull();
   });
 
+  it("carries each cost basis through listings, picks and both table formats", () => {
+    const cases = [
+      { cost: 2.27, weighedCost: 2.27, costGuessed: false, costBasis: "measured", cell: "2.27" },
+      { cost: null, weighedCost: 8, costGuessed: true, costBasis: "model-dearest", cell: "~8.00" },
+      { cost: null, weighedCost: 1, costGuessed: true, costBasis: "median", cell: "?1.00" },
+    ];
+    for (const { cell, ...expected } of cases) {
+      const table: TiersFile = {
+        ...file,
+        entries: [
+          entry("glm-5-3", "zhipu", "unknown", 1, expected.cost),
+          ...(expected.costBasis === "model-dearest"
+            ? [entry("glm-5-3", "zhipu", "max", 1, 8)]
+            : []),
+        ],
+      };
+      // Only the unstated effort can run; the priced sibling still supplies its price.
+      const available = offersOf(table, [cache("opencode", [["glm-5-3", "GLM 5.3"]], [])]);
+      const rows = runnable(table, available);
+      const picks = pickRuns(table, available, { level: "frontier", random: seeded(1) }).runs;
+      expect(rows).toHaveLength(1);
+      expect(picks).toHaveLength(1);
+      expect(rows[0]).toMatchObject(expected);
+      expect(picks[0]).toMatchObject(expected);
+      for (const rendered of [formatRunnable(rows), formatRuns(rows), formatRuns(picks)])
+        expect(rendered.trim().split(/\s+/).at(-1)).toBe(cell);
+    }
+  });
+
   it("says what an unpriced entry is weighed by, not only that it has no price", () => {
     const rows = runnable(file, offers);
     const at = (key: string, effort: string | null) =>
@@ -325,11 +355,13 @@ describe("levels", () => {
       cost: null,
       weighedCost: 8,
       costGuessed: true,
+      costBasis: "model-dearest",
     });
     expect(at("claude-opus-5-5", "max")).toMatchObject({
       cost: 8,
       weighedCost: 8,
       costGuessed: false,
+      costBasis: "measured",
     });
     const table = formatRuns(rows.filter((r) => r.key === "claude-opus-5-5"));
     expect(table).toContain("~8.00");
@@ -349,6 +381,7 @@ describe("levels", () => {
       cost: null,
       weighedCost: 1,
       costGuessed: true,
+      costBasis: "median",
     });
   });
 
@@ -362,10 +395,16 @@ describe("levels", () => {
       cost: 0.3,
       weighedCost: 0.3,
       costGuessed: false,
+      costBasis: "measured",
     });
     const free: TiersFile = { ...file, entries: [entry("glm-5-3", "zhipu", "unknown", 0.8, 0)] };
     const rows = runnable(free, offersOf(free, [glm]));
-    expect(rows[0]).toMatchObject({ cost: 0, weighedCost: 1e-6, costGuessed: false });
+    expect(rows[0]).toMatchObject({
+      cost: 0,
+      weighedCost: 1e-6,
+      costGuessed: false,
+      costBasis: "measured",
+    });
     expect(formatRuns(rows)).toMatch(/ 0\.00\s*$/m);
   });
 
@@ -387,7 +426,12 @@ describe("levels", () => {
     const rows = runnable(bad, offersOf(bad, [glm]));
     expect(rows).toHaveLength(3);
     for (const row of rows.filter((r) => r.measuredAt !== "high")) {
-      expect(row).toMatchObject({ cost: null, weighedCost: 0.4, costGuessed: true });
+      expect(row).toMatchObject({
+        cost: null,
+        weighedCost: 0.4,
+        costGuessed: true,
+        costBasis: "model-dearest",
+      });
     }
     for (const row of rows) expect(Number.isFinite(row.weighedCost)).toBe(true);
     expect(JSON.parse(JSON.stringify(rows)).every((r: Run) => r.weighedCost === 0.4)).toBe(true);

@@ -119,6 +119,8 @@ export function ownCost(entry: TierEntry): number | null {
   return finite(entry.successCost) ?? finite(entry.cost);
 }
 
+export type CostBasis = "measured" | "model-dearest" | "median";
+
 /**
  * What an entry costs, for weighing: what a passed task costs where the
  * coding-agent benchmarks priced it, else what a task costs. One no
@@ -127,14 +129,28 @@ export function ownCost(entry: TierEntry): number | null {
  * the median (1, the scale's unit) when the model has none. Exported so a
  * listing can say what an unpriced entry is weighed by.
  */
-export function pricer(file: TiersFile): (entry: TierEntry) => number {
+export function pricerDetail(
+  file: TiersFile,
+): (entry: TierEntry) => { weighedCost: number; basis: CostBasis } {
   const dearest = new Map<string, number>();
   for (const e of file.entries) {
     const price = ownCost(e);
     if (price !== null) dearest.set(e.model, Math.max(dearest.get(e.model) ?? 0, price));
   }
   // Never nothing: a price of zero would weigh a pick by a division by it.
-  return (entry) => Math.max(ownCost(entry) ?? dearest.get(entry.model) ?? 1, 1e-6);
+  return (entry) => {
+    const cost = ownCost(entry);
+    return {
+      weighedCost: Math.max(cost ?? dearest.get(entry.model) ?? 1, 1e-6),
+      basis: cost !== null ? "measured" : dearest.has(entry.model) ? "model-dearest" : "median",
+    };
+  };
+}
+
+/** The numeric price used by existing selection callers. */
+export function pricer(file: TiersFile): (entry: TierEntry) => number {
+  const detail = pricerDetail(file);
+  return (entry) => detail(entry).weighedCost;
 }
 
 /** At or over this two models count as alike: about where a lab's own two flagships sit. */

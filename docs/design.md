@@ -2155,9 +2155,13 @@ at the pick.
   is a price: a hand-made `HERDR_SWARM_TIERS` is not checked, and a NaN
   taken for one weighed every entry of its model by NaN. A pick and a
   listed row carry that price as `weighedCost`, with `costGuessed` true
-  when the entry's own `cost` is null, and the table shows a guess as
-  `~2.27`: an unpriced entry shown as `-` read as free, and a caller
-  could not tell what the pick had weighed.
+  when the entry's own `cost` is null, for both fallbacks. An unpriced
+  entry shown as `-` read as free, and a caller could not tell what the
+  pick had weighed.
+  `costBasis` names the source: `measured` (shown as `2.27`),
+  `model-dearest` (`~2.27`) or `median` (`?1.00`). The median, 1,
+  is a neutral default when no price is known for the model, not a cost
+  estimate. A measured zero stays measured when clamped.
 - `fast`: among the models that clear the bar, prefer the quicker: the
   weight is also `latency ** -2`. Cost still weighs, because speed is
   sold: a fast mode at six times the price for under twice the speed
