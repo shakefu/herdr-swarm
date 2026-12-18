@@ -207,7 +207,8 @@
   before it reaches the PTY so an agent cannot forge a report.
 - Text from outside this process shown as a table or a `guide` line (agent records, templates,
   machines, remotes, limit marks) goes through `printable`: `formatTable` does it per cell, and
-  each `guide` list line and `formatLimits` mark is passed through it. A new listing does the same.
+  the `guide` lists and `formatLimits` per value, before any join (an escape cut short at the end
+  of one value would otherwise eat the `, ` after it). A new listing does the same.
 - Every exit path of the bridge removes its token file and clears its
   status; add new cleanup to the shared close path (`beginClose` for what
   must start at once, `finish` for the end), not to one signal.

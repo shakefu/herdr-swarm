@@ -495,4 +495,22 @@ describe("the listings of picks and limits", () => {
     ]);
     expect(text).toBe("opencode (zai plan) until 2026-12-11 15:00 UTC");
   });
+
+  it("keeps the text after an agent or scope whose escape is cut short", () => {
+    const until = Date.UTC(2026, 11, 11, 15, 0);
+    // Joined first, `\x1b[31 (` or `\x1b[31 u` would read as one CSI and lose ` (z` or ` u`.
+    expect(
+      formatLimits([
+        { agent: "opencode\x1b[31", scope: "zai", at: 0, until, message: "" },
+        { agent: "claude-acp", scope: "anthropic\x1b[31", at: 0, until, message: "" },
+        { agent: "sonnet\x1b[31", scope: null, at: 0, until, message: "" },
+        { agent: "opus", scope: null, at: 0, until, message: "" },
+      ]),
+    ).toBe(
+      "opencode31 (zai) until 2026-12-11 15:00 UTC, " +
+        "claude-acp (anthropic31) until 2026-12-11 15:00 UTC, " +
+        "sonnet31 until 2026-12-11 15:00 UTC, " +
+        "opus until 2026-12-11 15:00 UTC",
+    );
+  });
 });

@@ -162,11 +162,10 @@ export function localLimits(): Limit[] {
 /** `claude-acp until 2026-12-11 15:00 UTC`, per mark. */
 export function formatLimits(limits: Limit[]): string {
   return limits
-    .map((limit) =>
-      printable(
-        `${limit.agent}${limit.scope ? ` (${limit.scope})` : ""} until ${new Date(limit.until).toISOString().slice(0, 16).replace("T", " ")} UTC`,
-      ),
-    )
+    .map((limit) => {
+      const scope = printable(limit.scope ?? "");
+      return `${printable(limit.agent)}${scope ? ` (${scope})` : ""} until ${new Date(limit.until).toISOString().slice(0, 16).replace("T", " ")} UTC`;
+    })
     .join(", ");
 }
 

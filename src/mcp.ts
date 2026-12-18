@@ -239,7 +239,10 @@ async function templateLines(): Promise<string[]> {
   try {
     return (await hcTemplates({ timeoutMs: 5000 }))
       .filter((t) => !t.error)
-      .map((t) => printable(`- ${t.name}${t.description ? `: ${t.description}` : ""}`));
+      .map((t) => {
+        const description = printable(t.description ?? "");
+        return `- ${printable(t.name)}${description ? `: ${description}` : ""}`;
+      });
   } catch {
     return [];
   }
@@ -248,18 +251,26 @@ async function templateLines(): Promise<string[]> {
 /** The machines hc has added here, with their line; fetched once per instructions build. */
 async function machineLines(): Promise<string[]> {
   try {
-    return (await hcMachines({ timeoutMs: 5000 })).map((m) =>
-      printable(`- ${m.name}${m.state ? ` (${m.state})` : ""}${m.host ? `: ${m.host}` : ""}`),
-    );
+    return (await hcMachines({ timeoutMs: 5000 })).map((m) => {
+      const state = printable(m.state ?? "");
+      const host = printable(m.host ?? "");
+      return `- ${printable(m.name)}${state ? ` (${state})` : ""}${host ? `: ${host}` : ""}`;
+    });
   } catch {
     return [];
   }
 }
 
-/** `a, b, c`, the first `VALUES_SHOWN` of them, then how many more there are. */
+/**
+ * `a, b, c`, the first `VALUES_SHOWN` of them, then how many more there are.
+ * Each value is `printable` before the join: an escape cut short at the end of
+ * one would otherwise take the `, ` and the next value's first letter with it.
+ */
 function shown(values: string[]): string {
   const more = values.length - VALUES_SHOWN;
-  return values.slice(0, VALUES_SHOWN).join(", ") + (more > 0 ? `, +${more} more` : "");
+  return (
+    values.slice(0, VALUES_SHOWN).map(printable).join(", ") + (more > 0 ? `, +${more} more` : "")
+  );
 }
 
 /** One line per installed agent, with the models and efforts it offered at its last start. */
@@ -275,7 +286,7 @@ function agentLines(): string[] {
           ...(models.length ? [`model: ${shown(models)}`] : []),
           ...(efforts.length ? [`effort: ${shown(efforts)}`] : []),
         ];
-        return printable(`- ${a.name}${parts.length ? ` (${parts.join("; ")})` : ""}`);
+        return `- ${printable(a.name)}${parts.length ? ` (${parts.join("; ")})` : ""}`;
       });
   } catch {
     return [];
@@ -289,7 +300,7 @@ function levelLines(): string[] {
     const rows = runnable(file, localOffers(file));
     return LEVELS.flatMap((level) => {
       const models = [...new Set(rows.filter((row) => row.level === level).map((row) => row.key))];
-      return models.length ? [printable(`- ${level}: ${shown(models)}`)] : [];
+      return models.length ? [`- ${level}: ${shown(models)}`] : [];
     });
   } catch {
     return [];
@@ -301,7 +312,7 @@ function remoteLines(): string[] {
   try {
     return Object.entries(loadRemotes())
       .sort(([a], [b]) => a.localeCompare(b))
-      .map(([name, remote]) => printable(`- ${name}: ${remote.url}`));
+      .map(([name, remote]) => `- ${printable(name)}: ${printable(remote.url)}`);
   } catch {
     return [];
   }
