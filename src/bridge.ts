@@ -12,6 +12,7 @@ import {
   type ContentBlock,
   type InitializeResponse,
   type NewSessionResponse,
+  type McpServer,
   type McpServerStdio,
   type PermissionOption,
   type RequestPermissionOutcome,
@@ -21,6 +22,7 @@ import {
 
 import { recordModelEfforts, writeAgentCache } from "./agents.ts";
 import { clearLimited, markLimited, turnLimit } from "./limits.ts";
+import { BUILTIN_MCP_NAME, loadExtraMcpServers } from "./mcp-config.ts";
 import { Golden, liveGoldenActs } from "./gsd/golden.ts";
 import { nodeRunner } from "./gsd/io.ts";
 import { makeBackend, specSummary, type TriageBackend } from "./gsd/triage.ts";
@@ -63,7 +65,7 @@ import {
 } from "./state.ts";
 import { LineEditor, PASTE_OFF, PASTE_ON, PromptReader } from "./stdin.ts";
 import { VERSION } from "./version.ts";
-import { errorMessage, withTimeout, writePrivateFile } from "./util.ts";
+import { errorMessage, printable, withTimeout, writePrivateFile } from "./util.ts";
 
 export type Permissions = "bypass" | "parent";
 
@@ -147,7 +149,7 @@ export function swarmMcpServer(
   if (shepherd && gsd) vars.push({ name: "HERDR_SWARM_GSD", value: "1" });
   if (shepherd && gsd && golden) vars.push({ name: "HERDR_SWARM_GOLDEN", value: "1" });
   return {
-    name: "herdr-swarm",
+    name: BUILTIN_MCP_NAME,
     command: process.execPath,
     args: [path.resolve(process.argv[1] ?? ""), "mcp"],
     env: vars,
@@ -425,22 +427,36 @@ export class Bridge {
     });
     this.supportsClose = Boolean(init.agentCapabilities?.sessionCapabilities?.close);
 
-    const sessionParams = {
-      cwd: this.opts.cwd,
-      mcpServers: this.swarmToolsEnabled()
-        ? [
-            swarmMcpServer(
-              this.port,
-              process.env,
-              this.entry.mcpToolTimeout,
-              this.shepherd,
-              this.opts.gsd === true,
-              this.opts.golden === true,
-              this.opts.permissions === "parent",
-            ),
-          ]
-        : [],
-    };
+    const mcpServers: McpServer[] = this.swarmToolsEnabled()
+      ? [
+          swarmMcpServer(
+            this.port,
+            process.env,
+            this.entry.mcpToolTimeout,
+            this.shepherd,
+            this.opts.gsd === true,
+            this.opts.golden === true,
+            this.opts.permissions === "parent",
+          ),
+        ]
+      : [];
+    if (this.entry.mcp !== false) {
+      const extra = loadExtraMcpServers({ capabilities: init.agentCapabilities?.mcpCapabilities });
+      mcpServers.push(...extra.servers);
+      for (const warning of extra.warnings) {
+        const line = `herdr-swarm: WARN ${printable(warning)}`;
+        this.stderr.append(`${line}\n`);
+        this.line(line);
+        if (process.stderr.writable) {
+          try {
+            process.stderr.write(`${line}\n`);
+          } catch {
+            /* stderr may already be closed */
+          }
+        }
+      }
+    }
+    const sessionParams = { cwd: this.opts.cwd, mcpServers };
     let session: NewSessionResponse | import("@agentclientprotocol/sdk").LoadSessionResponse;
     let sessionId: string;
     let replayed: StateStore | null = null;

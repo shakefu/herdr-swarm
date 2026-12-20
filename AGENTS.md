@@ -10,7 +10,7 @@ the swarm, and bridges it to A2A agents outside Herdr. One bundle:
 - `docs/design.md`: goals, architecture, phases, decisions. The contract.
 - `CONTRIBUTING.md`: the contributor's path: setup, checks, sandbox rules,
   which docs change with behaviour.
-- `examples/`: placeholder `agents.json` and `remotes.json` plus a README
+- `examples/`: placeholder `agents.json`, `mcp.json` and `remotes.json` plus a README
   on adapting them; `test/docs-examples.test.ts` loads them and checks the
   Markdown links and JSON blocks.
 - `docs/bridge-protocol.md`: the bridge's socket protocol and OSC 7501
@@ -89,6 +89,9 @@ change under `mods/`, run `script/check-mods`. See `mods/AGENTS.md`.
 - Registry overrides: `~/.config/herdr-swarm/agents.json` or
   `HERDR_SWARM_CONFIG`.
 - A2A remotes: `~/.config/herdr-swarm/remotes.json` or `HERDR_SWARM_REMOTES`.
+- Extra MCP servers: `~/.config/herdr-swarm/mcp.json` or `HERDR_SWARM_MCP_CONFIG`
+  (not in `MCP_ENV_KEYS`; child bridges inherit it through `hc` only if `hc`
+  forwards env).
 - Tokens: `~/.herdr/swarm/<terminal>.token`; the A2A daemon's is `a2a.token`.
 - `~/.herdr/swarm/agents/<agent>.json`: what each registry agent offered
   at its last session start (models, efforts, modes), written by every

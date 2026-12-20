@@ -8,6 +8,7 @@
  * exits the process with code 3 when a prompt contains that text;
  * FAKE_SET_MODE_DELAY_MS=N makes session/set_mode take N ms;
  * FAKE_RECORD_FILE=path writes the session/new params there as JSON;
+ * FAKE_MCP_CAPABILITIES=http,sse advertises those transports in agentCapabilities.mcpCapabilities;
  * FAKE_NO_CONFIG=1 offers no configOptions (session/set_config_option then
  * fails); FAKE_CONFIG_FAIL=<value> fails session/set_config_option for that
  * value; FAKE_CONFIG_UPDATE_ON=<text> switches the model to `large` and
@@ -128,6 +129,16 @@ const app = agent({ name: "fake-agent" })
     protocolVersion: PROTOCOL_VERSION,
     agentCapabilities: {
       ...(process.env.FAKE_RESUME === "1" ? { loadSession: true } : {}),
+      ...(process.env.FAKE_MCP_CAPABILITIES
+        ? {
+            mcpCapabilities: Object.fromEntries(
+              process.env.FAKE_MCP_CAPABILITIES.split(",")
+                .map((s) => s.trim())
+                .filter(Boolean)
+                .map((k) => [k, true]),
+            ),
+          }
+        : {}),
       sessionCapabilities: {
         close: {},
         ...(process.env.FAKE_RESUME === "1" ? { list: {}, additionalDirectories: {} } : {}),

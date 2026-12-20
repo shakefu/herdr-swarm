@@ -13,7 +13,7 @@ export interface AgentEntry {
   install?: string;
   /** The agent's own permission-bypass mode id, switched to in `bypass` mode. */
   bypassMode?: string;
-  /** `false` keeps the `herdr-swarm` MCP server out of this agent's sessions. */
+  /** `false` suppresses all per-session MCP servers (built-in and extra) for this agent. */
   mcp?: boolean;
   /**
    * How long the agent lets one MCP tool call run, in seconds. The swarm
@@ -83,7 +83,8 @@ export const BUILTIN: Registry = {
   },
   // OpenClaw: `openclaw acp` relays to the OpenClaw Gateway, which must be
   // running. It refuses `session/new` with any MCP server ("ACP bridge mode
-  // does not support per-session MCP servers"), so it gets no swarm tools.
+  // does not support per-session MCP servers"), so `mcp: false` suppresses all
+  // per-session MCP servers.
   // Its modes are thought levels, none a bypass; in `bypass` the bridge
   // answers its permission requests.
   openclaw: {

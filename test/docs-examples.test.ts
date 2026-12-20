@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
 import { loadRemotes } from "../src/a2a-client.ts";
+import { loadExtraMcpServers } from "../src/mcp-config.ts";
 import { BUILTIN, loadUserRegistry, mergeRegistry } from "../src/registry.ts";
 
 // The example configs and the Markdown docs that link to them. Everything here is local:
@@ -138,6 +139,52 @@ describe("examples/remotes.json", () => {
   });
 });
 
+describe("examples/mcp.json", () => {
+  const file = path.join(EXAMPLES, "mcp.json");
+
+  it("loads all transports with explicitly supplied placeholder credentials", () => {
+    const result = loadExtraMcpServers({
+      file,
+      env: {
+        TOOL_TOKEN: "example-tool-token",
+        MCP_HOST: "mcp.example.com",
+        HTTP_TOKEN: "example-http-token",
+        SSE_TOKEN: "example-sse-token",
+      },
+      capabilities: { http: true, sse: true },
+    });
+    expect(result.warnings).toEqual([]);
+    expect(result.servers).toEqual([
+      {
+        name: "local-tool",
+        command: "/path/to/tool-mcp",
+        args: ["--stdio"],
+        env: [{ name: "API_TOKEN", value: "example-tool-token" }],
+      },
+      {
+        type: "http",
+        name: "remote-http",
+        url: "https://mcp.example.com/mcp",
+        headers: [{ name: "Authorization", value: "Bearer example-http-token" }],
+      },
+      {
+        type: "sse",
+        name: "remote-sse",
+        url: "https://mcp.example.com/sse",
+        headers: [{ name: "X-Api-Key", value: "example-sse-token" }],
+      },
+    ]);
+  });
+
+  it("requires environment variables rather than embedding credentials", () => {
+    const result = loadExtraMcpServers({ file, env: {}, capabilities: { http: true, sse: true } });
+    expect(result.servers).toEqual([]);
+    expect(result.warnings).toHaveLength(3);
+    for (const variable of ["TOOL_TOKEN", "MCP_HOST", "HTTP_TOKEN", "SSE_TOKEN"])
+      expect(result.warnings.join("\n")).toContain(variable);
+  });
+});
+
 describe("Markdown examples and links", () => {
   for (const doc of MARKDOWN) {
     describe(doc, () => {
@@ -165,7 +212,7 @@ describe("Markdown examples and links", () => {
 
   it("covers every example config file", () => {
     const files = readdirSync(EXAMPLES).filter((name) => name.endsWith(".json"));
-    expect(files.sort()).toEqual(["agents.json", "remotes.json"]);
+    expect(files.sort()).toEqual(["agents.json", "mcp.json", "remotes.json"]);
   });
 });
 

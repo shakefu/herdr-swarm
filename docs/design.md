@@ -2503,3 +2503,66 @@ Swarm resumes. Outside clients are not covered. The new-agent dialog filters
 and pages native session metadata and passes the selected cwd and additional
 roots; it does not read agent-specific history files. See the bridge protocol
 for the snapshot notification and README for limitations.
+
+## Extra MCP servers
+
+Users may attach additional MCP servers to every ACP session (`session/new` and
+`session/load`) via an optional JSON file at `~/.config/herdr-swarm/mcp.json`
+(using `configDir()`, overridden by `HERDR_SWARM_MCP_CONFIG` via
+`mcpConfigFile()` in `src/paths.ts`). An absolute `XDG_CONFIG_HOME` relocates
+the default to `$XDG_CONFIG_HOME/herdr-swarm/mcp.json`.
+
+`src/mcp-config.ts` exports `BUILTIN_MCP_NAME`, `expandEnvPlaceholders`,
+`parseMcpConfig` and `loadExtraMcpServers`. The loader returns `{ servers,
+warnings }`; it imports only `node:fs`, `paths.ts` and ACP types. The bridge
+loads once after initialize, appends extras after the built-in server, and
+shares that list between `session/new` and `session/load`.
+
+- **Absent by default**: when the file does not exist (`ENOENT`), behaviour is
+  unchanged and no warnings are emitted.
+- **File shape**: `{ "mcpServers": [ ... ] }`. Each entry is one of the ACP
+  `McpServer` transports:
+  - stdio: `{ "name", "command", "args"?, "env"? }` (`type` omitted or `"stdio"`)
+  - http: `{ "type": "http", "name", "url", "headers"? }`
+  - sse: `{ "type": "sse", "name", "url", "headers"? }`
+  `args` defaults to `[]`; `env` and `headers` default to `[]` and accept either
+  a `Record<string, string>` object or ACP's `Array<{ name, value }>`.
+  Names and commands must be nonempty strings, args must be strings, header and
+  env names must not contain whitespace or control characters, and remote URLs
+  must be absolute HTTP(S) URLs (trimmed and normalized to `URL.href`). Explicit
+  `type: "stdio"` is normalized to ACP's untagged stdio form. Relative stdio
+  `command` values (such as `npx`) are accepted and resolve against the agent's
+  working directory.
+- **Environment expansion**: `${ENV_VAR}` placeholders in `url`, `headers`
+  values, and `env` values are expanded from the bridge's environment so secrets
+  can stay out of `mcp.json`. Expansion happens once; names, commands and args
+  remain literal. Bare `$VAR` (without braces) is not expanded. `$${` escapes a
+  literal `${`. A `${...}` placeholder whose content is not a valid environment
+  variable name (e.g. `${my-host}`) skips that server with a `WARN` rather than
+  sending the literal. If any referenced variable is unset or empty, that server
+  is skipped with a `WARN` and session startup continues.
+- **Capability filtering**: `stdio` is always allowed. `http` and `sse` entries
+  are included only when `init.agentCapabilities?.mcpCapabilities?.http` or
+  `.sse` is truthy; otherwise they are skipped with a `WARN` and session startup
+  continues.
+- **Name collision guard**: `"herdr-swarm"` is reserved for the built-in swarm
+  server. Any user entry named `"herdr-swarm"` is rejected with a `WARN`.
+  Duplicate user server names keep the first accepted entry and skip later ones
+  with a `WARN`; a skipped entry does not reserve its name.
+- **Interaction with `--no-swarm-tools` and `mcp: false`**: `--no-swarm-tools`
+  (and `HERDR_SWARM_NO_MCP=1`) omits only the built-in `herdr-swarm` server;
+  user-configured extra MCP servers are still passed. A registry entry with
+  `mcp: false` (such as `openclaw`, which rejects any per-session MCP server)
+  suppresses all `mcpServers` (`[]`).
+- **Child environment propagation**: `HERDR_SWARM_MCP_CONFIG` is not in
+  `MCP_ENV_KEYS` because the built-in swarm MCP server does not read `mcp.json`.
+  Child bridges spawned through `hc` inherit `HERDR_SWARM_MCP_CONFIG` only if
+  `hc` forwards that environment variable.
+- **Logging**: invalid JSON, malformed entries, missing env vars, invalid
+  placeholders, unsupported transports, and name collisions emit ephemeral
+  `WARN` messages and never abort session startup. An unreadable file warns and
+  yields no extras; an invalid entry does not prevent valid siblings from
+  loading. Warnings are sanitized with `printable()`, appended to the bridge's
+  stderr tail, written through the bridge's normal line path and stderr, never
+  enter the session transcript, and identify server and variable names without
+  expanded values, raw JSON, headers, URLs or parser exception text.
