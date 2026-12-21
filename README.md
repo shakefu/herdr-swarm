@@ -1173,7 +1173,7 @@ another file. A missing file is silent. Start from [examples/mcp.json](examples/
 Replace the placeholder command and supply the variables in the bridge's
 environment. `${VAR}` expands once in URLs, header values and env values;
 commands, arguments and names stay literal. Bare `$VAR` (without braces) is not
-expanded; `$${` escapes a literal `${`. Invalid `${...}` placeholders and unset
+expanded; `$${` escapes a literal `${`. Invalid or unclosed `${...}` placeholders and unset
 or empty variables skip that server with a warning that names the variable,
 never its value.
 
@@ -1181,7 +1181,9 @@ Omit `type` for stdio, or use `"stdio"`. A relative stdio `command` (such as
 `npx`) resolves against the agent's working directory. `args` defaults to `[]`;
 `env` and `headers` default to `[]` and accept either string-valued objects or
 arrays of `{ "name": "...", "value": "..." }` (names cannot contain whitespace
-or control characters). HTTP/SSE URLs must be absolute HTTP(S) URLs (trimmed
+or control characters; a header name must be an HTTP token, so no trailing `:`,
+and an env name cannot contain `=`; an expanded header value cannot contain a
+line break or NUL, nor an env value a NUL). HTTP/SSE URLs must be absolute HTTP(S) URLs (trimmed
 and normalized). HTTP and SSE servers require the agent to advertise the
 matching ACP capability; stdio is always allowed. Unsupported or malformed
 entries warn and are skipped without preventing session startup. Invalid JSON or

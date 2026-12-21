@@ -11,11 +11,13 @@ interface McpConfigResult {
 }
 
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+// RFC 9110 field names are tokens.
+const HEADER_NAME = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
 
 /**
  * Expand `${VAR}` once from `env`; values are literal, never expanded recursively.
  * `$${` escapes a literal `${`. Bare `$VAR` is left literal.
- * Any `${...}` whose content is not a valid env name sets `invalid: true`.
+ * Any `${...}` whose content is not a valid env name, and a `${` never closed, sets `invalid: true`.
  */
 export function expandEnvPlaceholders(
   text: string,
@@ -23,7 +25,7 @@ export function expandEnvPlaceholders(
 ): { value: string; missing: string[]; invalid?: boolean } {
   const missing = new Set<string>();
   let invalid = false;
-  const value = text.replace(/\$\$\{|\$\{([^}]*)\}/g, (match, name?: string) => {
+  const value = text.replace(/\$\$\{|\$\{([^}]*)\}|\$\{/g, (match, name?: string) => {
     if (match === "$${") return "${";
     if (!name || !ENV_NAME.test(name)) {
       invalid = true;
@@ -56,7 +58,7 @@ function hasControlOrWhitespace(text: string): boolean {
   return false;
 }
 
-function pairs(value: unknown, field: string): { name: string; value: string }[] {
+function pairs(value: unknown, field: "env" | "headers"): { name: string; value: string }[] {
   if (value === undefined) return [];
   const entries = isRecord(value)
     ? Object.entries(value).map(([name, value]) => ({ name, value }))
@@ -68,6 +70,12 @@ function pairs(value: unknown, field: string): { name: string; value: string }[]
     }
     if (hasControlOrWhitespace(entry.name)) {
       throw new Error(`${field} names must not contain whitespace or control characters`);
+    }
+    if (field === "headers" && !HEADER_NAME.test(entry.name)) {
+      throw new Error("headers names must be HTTP tokens");
+    }
+    if (field === "env" && entry.name.includes("=")) {
+      throw new Error("env names must not contain =");
     }
     return { name: entry.name, value: entry.value };
   });
@@ -87,8 +95,18 @@ function serverOf(
     for (const variable of result.missing) missing.add(variable);
     return result.value;
   };
-  const expandPairs = (value: unknown, field: string) =>
-    pairs(value, field).map(({ name, value }) => ({ name, value: expand(value) }));
+  // Values are checked after expansion; the errors never quote them.
+  const expandPairs = (value: unknown, field: "env" | "headers") =>
+    pairs(value, field).map(({ name, value }) => {
+      const expanded = expand(value);
+      if (field === "headers" && /[\r\n\0]/.test(expanded)) {
+        throw new Error("headers values must not contain line breaks or NUL");
+      }
+      if (field === "env" && expanded.includes("\0")) {
+        throw new Error("env values must not contain NUL");
+      }
+      return { name, value: expanded };
+    });
   let server: McpServer;
   const type = entry.type === undefined ? "stdio" : entry.type;
   if (type === "stdio") {

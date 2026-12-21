@@ -2528,7 +2528,11 @@ shares that list between `session/new` and `session/load`.
   `args` defaults to `[]`; `env` and `headers` default to `[]` and accept either
   a `Record<string, string>` object or ACP's `Array<{ name, value }>`.
   Names and commands must be nonempty strings, args must be strings, header and
-  env names must not contain whitespace or control characters, and remote URLs
+  env names must not contain whitespace or control characters, header names
+  must be HTTP tokens (RFC 9110, so a pasted `Authorization:` is refused), env
+  names must not contain `=`, and after expansion a header value must not hold
+  CR, LF or NUL and an env value must not hold NUL (each error is fixed text that
+  never quotes the value), and remote URLs
   must be absolute HTTP(S) URLs (trimmed and normalized to `URL.href`). Explicit
   `type: "stdio"` is normalized to ACP's untagged stdio form. Relative stdio
   `command` values (such as `npx`) are accepted and resolve against the agent's
@@ -2538,8 +2542,8 @@ shares that list between `session/new` and `session/load`.
   can stay out of `mcp.json`. Expansion happens once; names, commands and args
   remain literal. Bare `$VAR` (without braces) is not expanded. `$${` escapes a
   literal `${`. A `${...}` placeholder whose content is not a valid environment
-  variable name (e.g. `${my-host}`) skips that server with a `WARN` rather than
-  sending the literal. If any referenced variable is unset or empty, that server
+  variable name (e.g. `${my-host}`), or a `${` that is never closed, skips that
+  server with a `WARN` rather than sending the literal. If any referenced variable is unset or empty, that server
   is skipped with a `WARN` and session startup continues.
 - **Capability filtering**: `stdio` is always allowed. `http` and `sse` entries
   are included only when `init.agentCapabilities?.mcpCapabilities?.http` or

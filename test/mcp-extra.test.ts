@@ -86,6 +86,23 @@ describe("expandEnvPlaceholders", () => {
       invalid: true,
     });
   });
+
+  it("flags a ${ that is never closed, and still unescapes $${", () => {
+    expect(expandEnvPlaceholders("Bearer ${API_TOKEN", { API_TOKEN: "secret-123" })).toEqual({
+      value: "Bearer ${API_TOKEN",
+      missing: [],
+      invalid: true,
+    });
+    expect(expandEnvPlaceholders("${A}${", { A: "a" })).toEqual({
+      value: "a${",
+      missing: [],
+      invalid: true,
+    });
+    expect(expandEnvPlaceholders("$${API_TOKEN", {})).toEqual({
+      value: "${API_TOKEN",
+      missing: [],
+    });
+  });
 });
 
 describe("loadExtraMcpServers and parseMcpConfig", () => {
@@ -395,6 +412,74 @@ describe("loadExtraMcpServers and parseMcpConfig", () => {
     for (const warning of result.warnings) {
       expect(warning).toContain("must not contain whitespace or control characters");
     }
+  });
+
+  it("skips names and expanded values a transport rejects, without quoting values", () => {
+    const env = { CRLF: "secret-crlf\r\nX-Injected: 1", NUL: "secret-nul\0", TOKEN: "secret-ok" };
+    const result = parseMcpConfig(
+      {
+        mcpServers: [
+          {
+            type: "http",
+            name: "hdr-colon",
+            url: "https://example.com/mcp",
+            headers: { "Authorization:": "Bearer ${TOKEN}" },
+          },
+          {
+            type: "sse",
+            name: "hdr-not-token",
+            url: "https://example.com/sse",
+            headers: [{ name: "X(Bad)", value: "1" }],
+          },
+          {
+            type: "http",
+            name: "hdr-value-crlf",
+            url: "https://example.com/mcp",
+            headers: { Authorization: "Bearer ${CRLF}" },
+          },
+          {
+            type: "http",
+            name: "hdr-unclosed",
+            url: "https://example.com/mcp",
+            headers: { Authorization: "Bearer ${TOKEN" },
+          },
+          { name: "env-equals", command: "/bin/tool", env: { "API_TOKEN=": "${TOKEN}" } },
+          { name: "env-value-nul", command: "/bin/tool", env: { API_TOKEN: "${NUL}" } },
+          {
+            type: "http",
+            name: "ok-http",
+            url: "https://example.com/mcp",
+            headers: { Authorization: "Bearer ${TOKEN}" },
+          },
+          { name: "ok-stdio", command: "/bin/ok", env: { API_TOKEN: "${TOKEN}" } },
+        ],
+      },
+      env,
+      { http: true, sse: true },
+    );
+    expect(result.servers).toEqual([
+      {
+        type: "http",
+        name: "ok-http",
+        url: "https://example.com/mcp",
+        headers: [{ name: "Authorization", value: "Bearer secret-ok" }],
+      },
+      {
+        name: "ok-stdio",
+        command: "/bin/ok",
+        args: [],
+        env: [{ name: "API_TOKEN", value: "secret-ok" }],
+      },
+    ]);
+    expect(result.warnings).toEqual([
+      'Extra MCP server "hdr-colon": headers names must be HTTP tokens; skipped',
+      'Extra MCP server "hdr-not-token": headers names must be HTTP tokens; skipped',
+      'Extra MCP server "hdr-value-crlf": headers values must not contain line breaks or NUL; skipped',
+      'Extra MCP server "hdr-unclosed": invalid environment placeholder; skipped',
+      'Extra MCP server "env-equals": env names must not contain =; skipped',
+      'Extra MCP server "env-value-nul": env values must not contain NUL; skipped',
+    ]);
+    expect(result.warnings.join("\n")).not.toMatch(/secret/);
   });
 
   it("warns on invalid JSON and unreadable files without quoting their contents", () => {
