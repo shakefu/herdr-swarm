@@ -1,0 +1,22 @@
+{
+  "mcpServers": [
+    {
+      "name": "local-tool",
+      "command": "/path/to/tool-mcp",
+      "args": ["--stdio"],
+      "env": { "API_TOKEN": "${TOOL_TOKEN}" }
+    },
+    {
+      "type": "http",
+      "name": "remote-http",
+      "url": "https://${MCP_HOST}/mcp",
+      "headers": { "Authorization": "Bearer ${HTTP_TOKEN}" }
+    },
+    {
+      "type": "sse",
+      "name": "remote-sse",
+      "url": "https://${MCP_HOST}/sse",
+      "headers": [{ "name": "X-Api-Key", "value": "${SSE_TOKEN}" }]
+    }
+  ]
+}

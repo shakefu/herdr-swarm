@@ -1122,8 +1122,9 @@ call. The server then clamps every `wait` to 10 s under that (at least
 `settled: false` to act on rather than a timeout error. Codex allows 60 s
 by default, and the built-in `codex-acp` entry sets it.
 
-Switch the tools off per run with `--no-swarm-tools`, per agent with
-`"mcp": false` in the registry, or everywhere with `HERDR_SWARM_NO_MCP=1`.
+Switch the built-in tools off per run with `--no-swarm-tools` or everywhere
+with `HERDR_SWARM_NO_MCP=1`; extra MCP servers still load. Set `"mcp": false`
+in a registry entry to suppress all per-session MCP servers for that agent.
 
 The `delegate*` tools reach A2A agents outside Herdr (see A2A). `delegate`
 sends the text as a task (`SendStreamingMessage`) and returns when the task
@@ -1136,6 +1137,61 @@ status message (a `FAILED` reason). Reuse `contextId` to keep talking to
 the same remote child. A `taskId` of a task that is still running
 continues it: the text goes to the same child as a follow-up prompt, and
 the task completes with the agent text of the last turn.
+
+## Extra MCP servers
+
+Add servers to new and resumed ACP sessions with an optional
+`~/.config/herdr-swarm/mcp.json`. An absolute `XDG_CONFIG_HOME` moves the default
+to `$XDG_CONFIG_HOME/herdr-swarm/mcp.json`; `HERDR_SWARM_MCP_CONFIG` selects
+another file. A missing file is silent. Start from [examples/mcp.json](examples/mcp.json):
+
+```json
+{
+  "mcpServers": [
+    {
+      "name": "local-tool",
+      "command": "/path/to/tool-mcp",
+      "args": ["--stdio"],
+      "env": { "API_TOKEN": "${TOOL_TOKEN}" }
+    },
+    {
+      "type": "http",
+      "name": "remote-http",
+      "url": "https://${MCP_HOST}/mcp",
+      "headers": { "Authorization": "Bearer ${HTTP_TOKEN}" }
+    },
+    {
+      "type": "sse",
+      "name": "remote-sse",
+      "url": "https://${MCP_HOST}/sse",
+      "headers": [{ "name": "X-Api-Key", "value": "${SSE_TOKEN}" }]
+    }
+  ]
+}
+```
+
+Replace the placeholder command and supply the variables in the bridge's
+environment. `${VAR}` expands once in URLs, header values and env values;
+commands, arguments and names stay literal. Bare `$VAR` (without braces) is not
+expanded; `$${` escapes a literal `${`. Invalid or unclosed `${...}` placeholders and unset
+or empty variables skip that server with a warning that names the variable,
+never its value.
+
+Omit `type` for stdio, or use `"stdio"`. A relative stdio `command` (such as
+`npx`) resolves against the agent's working directory. `args` defaults to `[]`;
+`env` and `headers` default to `[]` and accept either string-valued objects or
+arrays of `{ "name": "...", "value": "..." }` (names cannot contain whitespace
+or control characters; a header name must be an HTTP token, so no trailing `:`,
+and an env name cannot contain `=`; an expanded header value cannot contain a
+line break or NUL, nor an env value a NUL). HTTP/SSE URLs must be absolute HTTP(S) URLs (trimmed
+and normalized). HTTP and SSE servers require the agent to advertise the
+matching ACP capability; stdio is always allowed. Unsupported or malformed
+entries warn and are skipped without preventing session startup. Invalid JSON or
+an unreadable file warns and loads no extras.
+
+`herdr-swarm` is reserved for the built-in server. Duplicate names keep the
+first entry. `--no-swarm-tools` and `HERDR_SWARM_NO_MCP=1` disable only the
+built-in server; registry `"mcp": false` suppresses all per-session servers.
 
 ## Machines
 
@@ -1322,7 +1378,7 @@ built-in entry; `null` removes a field.
 ```
 
 Entry fields: `command`, `args`, `env`, `package`, `install`, `bypassMode`,
-`mcp` (`false` keeps the swarm tools out of that agent's sessions),
+`mcp` (`false` suppresses all per-session MCP servers for that agent),
 `mcpToolTimeout` (seconds the agent lets one MCP tool call run; the swarm
 `wait` then returns `settled: false` before it, as with the built-in
 `codex-acp`, `opencode`, `mimo` and `kimi` entries' 60 and the `hermes`

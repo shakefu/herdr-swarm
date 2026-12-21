@@ -113,6 +113,10 @@
   shepherd bridge): `adopt` and `release`, `spawn` defaulting to `parent`
   permissions, and the shepherd's rules in `guide`; with
   `HERDR_SWARM_GSD=1` as well (`--gsd`), what to do with `<next>`.
+- `mcp-config.ts`: extra per-session MCP servers from `mcp.json`: validation,
+  environment expansion and capability filtering; returns servers and warnings
+  to `bridge.ts` for both new and resumed sessions. Imports only `node:fs`,
+  `paths.ts` and ACP types. See "Extra MCP servers" in `docs/design.md`.
 - `membership.ts`: the `herdr.swarm.shepherd` label: the value a shepherd
   writes (`t5`, or `t5@<origin>` on another machine's terminal) and how a
   value is read. Also the role and origin labels of a shepherd's own terminal and
@@ -160,7 +164,7 @@
   `prompt`.
 - `agents.ts`: the `agents` listing, and the record of what each agent
   offers (`writeAgentCache`, `readAgentCache`, `cachedValues`):
-  `~/.herdr/swarm/agents/<agent>.json`. `paths.ts`: config, remotes, token
+  `~/.herdr/swarm/agents/<agent>.json`. `paths.ts`: registry, extra MCP, remotes, token
   and agent-record paths, and `ensureNodeOnPath`, the running node's
   directory on `PATH` (in front of a `node` that cannot start in the agent's folder, for `run`). `version.ts`. `util.ts`: `errorMessage`,
   `toError`, `tokenMatches`, `positiveNumber`, `printJson`, `printable` (text from elsewhere as one

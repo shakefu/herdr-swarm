@@ -24,6 +24,11 @@ export function remotesFile(): string {
   return process.env.HERDR_SWARM_REMOTES || path.join(configDir(), "remotes.json");
 }
 
+/** Extra per-session MCP servers, independent of the agent registry. */
+export function mcpConfigFile(): string {
+  return process.env.HERDR_SWARM_MCP_CONFIG || path.join(configDir(), "mcp.json");
+}
+
 /** Where bridges write their auth tokens. */
 export function tokenDir(): string {
   return path.join(homeDir(), ".herdr", "swarm");

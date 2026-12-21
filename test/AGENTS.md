@@ -122,6 +122,11 @@
   in temp dirs: one that starts, one that aborts.
 - `mcp-env.test.ts`: every `HERDR_SWARM_*` variable the source reads is
   passed to the MCP server or listed as not the server's.
+- `mcp-extra.test.ts`: extra MCP config validation and expansion, secret-safe
+  warnings, capability filtering and bridge injection on new/load sessions,
+  including the built-in-only switches and registry `mcp: false`.
+- `docs-examples.test.ts`: loads the example registry, MCP and remotes files;
+  checks local Markdown links and JSON blocks without reading live config.
 - `mods.test.ts`: the code the mods copy from each other (`Connection`,
   `call`, `configOption`, `labelShepherd`, `noTunnel`, `spinner.svg`) is the same in every copy. Also:
   `tools/mock-bridge.mjs` answers every method `src/bridge.ts` does.

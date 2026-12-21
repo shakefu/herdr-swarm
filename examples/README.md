@@ -1,11 +1,12 @@
 # Examples
 
-Starting points for the two user config files. Both use placeholder paths
-and hosts; nothing here is a credential.
+Starting points for the user config files. They use placeholder paths,
+hosts and environment variables; nothing here is a credential.
 
 | File | Goes to | Read |
 | --- | --- | --- |
 | [agents.json](agents.json) | `~/.config/herdr-swarm/agents.json` (or `$HERDR_SWARM_CONFIG`) | [Registry](../README.md#registry) |
+| [mcp.json](mcp.json) | `~/.config/herdr-swarm/mcp.json` (or `$HERDR_SWARM_MCP_CONFIG`) | [Extra MCP servers](../README.md#extra-mcp-servers) |
 | [remotes.json](remotes.json) | `~/.config/herdr-swarm/remotes.json` (or `$HERDR_SWARM_REMOTES`) | [The client](../README.md#the-client) |
 
 ## Try one without touching live config
@@ -38,6 +39,13 @@ Field rules that matter here:
 - A user entry needs a `command` unless it is patching a built-in one.
 - `remotes.json` needs a `url` per remote. Prefer `tokenFile` over an
   inline `token`, so the secret stays out of the config file itself.
+- `mcp.json` adds stdio, HTTP and SSE servers to new and resumed sessions.
+  Replace `/path/to/tool-mcp` and supply `TOOL_TOKEN`, `MCP_HOST`, `HTTP_TOKEN`
+  and `SSE_TOKEN` in the bridge's environment. `${VAR}` expands only in URL,
+  header values and env values; missing or empty variables skip that server
+  with a warning. HTTP/SSE also require agent support. The name `herdr-swarm`
+  is reserved. To try a scratch copy, set `HERDR_SWARM_MCP_CONFIG` when
+  running the bridge; it will pass the configured servers to the agent.
 
 ## Token files
 
