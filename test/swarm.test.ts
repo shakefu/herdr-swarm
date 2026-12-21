@@ -904,6 +904,16 @@ describe("keys", () => {
     await expect(
       requireInSwarm(child, "read", { caller: null, own: new Set([child]) }),
     ).resolves.toBeUndefined();
+    // Descendants of a terminal the caller spawned are also in its swarm, even outside hc.
+    await expect(
+      requireInSwarm(grandchild, "read", { caller: null, own: new Set([child]) }),
+    ).resolves.toBeUndefined();
+    await expect(
+      requireInSwarm(grandchild, "kill", { caller: null, own: new Set([child]) }),
+    ).resolves.toBeUndefined();
+    await expect(
+      requireInSwarm(stranger, "read", { caller: null, own: new Set([child]) }),
+    ).rejects.toThrow(/HC_TERMINAL_ID is not set\) read reaches only the terminals you spawned/);
 
     // A terminal the GSD supervisor drives: nothing types into it, own or not; reading,
     // waiting and killing stay allowed.
