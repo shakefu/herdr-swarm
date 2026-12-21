@@ -809,15 +809,16 @@ export interface KeysResult {
  * of the caller (its parent chain reaches the caller), or the caller is a
  * live shepherd and the terminal carries its `herdr.swarm.shepherd` label.
  */
-async function inSwarmOf(caller: string, info: HcTerminal): Promise<boolean> {
+async function inSwarmOf(roots: ReadonlySet<string>, info: HcTerminal): Promise<boolean> {
   const address = info.address ?? "";
-  if (labelledShepherd(info.labels?.[SHEPHERD_LABEL], address)?.address === caller) {
-    if (isShepherd(await hcGet(caller).catch(() => null))) return true;
+  const shepherd = labelledShepherd(info.labels?.[SHEPHERD_LABEL], address)?.address;
+  if (shepherd && roots.has(shepherd)) {
+    if (isShepherd(await hcGet(shepherd).catch(() => null))) return true;
   }
   const seen = new Set<string>();
   let parent = info.parent ?? null;
   while (parent && !seen.has(parent) && seen.size < ANCESTORS_MAX) {
-    if (parent === caller) return true;
+    if (roots.has(parent)) return true;
     seen.add(parent);
     parent = (await hcGet(parent).catch(() => null))?.parent ?? null;
   }
@@ -827,11 +828,11 @@ async function inSwarmOf(caller: string, info: HcTerminal): Promise<boolean> {
 /**
  * Refuse `terminal` unless it is in the caller's own swarm: a descendant of
  * the caller's terminal, for a shepherd an adopted member, or one of `own`
- * (terminals the caller started itself, which is all a caller outside an hc
- * terminal has). The MCP tools that drive or read a terminal go through
- * this; the commands do not, they are the person's. A tool that types into
- * the terminal (`TYPING_TOOLS`) is refused, even for an own terminal, when
- * the GSD supervisor drives it.
+ * (terminals the caller started itself, plus their descendants and adopted
+ * members, which is what a caller outside an hc terminal has). The MCP tools
+ * that drive or read a terminal go through this; the commands do not, they
+ * are the person's. A tool that types into the terminal (`TYPING_TOOLS`) is
+ * refused, even for an own terminal, when the GSD supervisor drives it.
  */
 export async function requireInSwarm(
   terminal: string,
@@ -844,7 +845,7 @@ export async function requireInSwarm(
   const info = await hcGet(terminal);
   const address = info.address ?? terminal;
   if (!opts.own?.has(terminal) && !opts.own?.has(address)) {
-    await requireDescendantOrMember(terminal, tool, caller, info, address);
+    await requireDescendantOrMember(terminal, tool, caller, info, address, opts.own);
   }
   if (typing && gsdSupervised(info)) throw new Error(gsdSupervisedReason(terminal));
 }
@@ -863,16 +864,19 @@ async function requireDescendantOrMember(
   caller: string | null,
   info: HcTerminal,
   address: string,
+  own?: ReadonlySet<string>,
 ): Promise<void> {
   if (!caller) {
+    if (own && own.size > 0 && (await inSwarmOf(own, { ...info, address }))) return;
     throw new Error(
-      `${terminal} was not started by you: outside a herdr-core terminal (HC_TERMINAL_ID is not set) ${tool} reaches only the terminals you spawned`,
+      `${terminal} was not started by you: outside a herdr-core terminal (HC_TERMINAL_ID is not set) ${tool} reaches only the terminals you spawned and what was started under them`,
     );
   }
   if (address === caller || terminal === caller) {
     throw new Error(`${terminal} is your own terminal`);
   }
-  if (!(await inSwarmOf(caller, { ...info, address }))) {
+  const roots = own && own.size > 0 ? new Set([caller, ...own]) : new Set([caller]);
+  if (!(await inSwarmOf(roots, { ...info, address }))) {
     throw new Error(
       `${terminal} is not in your swarm: ${tool} reaches only terminals started under ${caller} and, for a shepherd, its adopted members`,
     );
