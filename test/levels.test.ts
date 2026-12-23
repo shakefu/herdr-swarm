@@ -118,6 +118,15 @@ describe("levels", () => {
 
   it("finds the table's model under an agent's spelling of it", () => {
     expect(tableModel({ value: "gpt-6.1-sol" }, known)).toBe("gpt-6-1-sol");
+    // Mistral's x.0 is its x; a table from before that keeps its own `-0` entry.
+    const mistral = new Set(["mistral-large-4", "mistral-5-flash", "glm-5"]);
+    expect(tableModel({ value: "mistral-large-4.0" }, mistral)).toBe("mistral-large-4");
+    expect(tableModel({ value: "x", name: "Large 4.0" }, mistral)).toBe("mistral-large-4");
+    expect(tableModel({ value: "x", name: "Flash 5.0" }, mistral)).toBeNull();
+    const old = new Set([...mistral, "mistral-large-4-0"]);
+    expect(tableModel({ value: "mistral-large-4.0" }, old)).toBe("mistral-large-4-0");
+    expect(tableModel({ value: "mistral-large-4" }, old)).toBe("mistral-large-4");
+    expect(tableModel({ value: "x", name: "Large 4.0" }, old)).toBe("mistral-large-4-0");
     expect(tableModel({ value: "zai-coding-plan/glm-5.3" }, known)).toBe("glm-5-3");
     expect(tableModel({ value: "openrouter/zhipu/glm-5.3:free" }, known)).toBe("glm-5-3");
     // An alias is a word many keys end in: its name says which model it is.

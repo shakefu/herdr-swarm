@@ -69,11 +69,26 @@ export function tableModel(
 ): string | null {
   const value = modelKey(option.value);
   const name = modelKey(option.name ?? "");
+  // A table built before Mistral's `5.0` became its `5` has both as keys: an offer that
+  // writes the zero is that table's `-0` entry, where it has one.
+  for (const [spelled, key] of [
+    [option.value, value],
+    [option.name ?? "", name],
+  ] as const) {
+    const zero = key.replace(/^(mistral-(?:[a-z]+-)?\d+)(?=-|$)/, "$1-0");
+    if (/\d[._-]0(?![\d.])/.test(spelled) && zero !== key && known.has(zero)) return zero;
+  }
   for (const key of [value, name]) if (key && known.has(key)) return key;
   for (const key of [name, value]) {
     if (!/\d/.test(key) || /^\d+(?:-\d+)?[bmk]$/.test(key)) continue;
     const ending = [...known].filter((model) => model.endsWith(`-${key}`));
     if (ending.length === 1 && ending[0]) return ending[0];
+    // `Large 4.0` is `mistral-large-4`: the zero is dropped only against Mistral's keys.
+    const short = key.replace(/-0$/, "");
+    const mistral = [...known].filter(
+      (model) => model.startsWith("mistral-") && model.endsWith(`-${short}`),
+    );
+    if (short !== key && !ending.length && mistral.length === 1 && mistral[0]) return mistral[0];
   }
   return null;
 }
