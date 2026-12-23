@@ -208,8 +208,11 @@ const heldAt = (e: TierEntry): number => e.ability - 2 * (e.error ?? 0);
  * with a wide error does not lead, nor set the bars for the rest. The
  * bars count down from the leader's ability to the floor: `bar(1)` a
  * third of the way, `bar(3)` the floor itself, which is also the bar
- * `weak` is under. `bar(0)` is one step under the leader, as near the
- * best as the benchmarks can tell, and never under `bar(1)`: where the
+ * `weak` is under. `bar(0)` is one step under where the leader may be,
+ * its ability less its own error, as near the best as the benchmarks can
+ * tell: a new leader on twenty results that measures 0.3 over the next
+ * lab's best has not yet shown that lab's best is a level down. It is
+ * never under `bar(1)`: where the
  * best model here is within three steps of the floor the thirds are
  * narrower than a step. No bar is under the floor, so where every model
  * here is under it the levels over the floor hold nothing.
@@ -232,7 +235,7 @@ function bars(
     level > last
       ? floor
       : level === 0
-        ? Math.max(leader - file.method.step, bar(1))
+        ? Math.max(leader - (first.error ?? 0) - file.method.step, bar(1))
         : Math.max(leader - (level * (leader - floor)) / last, floor);
   return {
     leader,

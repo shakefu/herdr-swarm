@@ -2119,7 +2119,11 @@ at the pick.
 - The leader the bars count down from is the model that can be held to
   the most (ability less two errors), not the one that measured highest:
   a model on four results with a wide error does not set the bars for
-  the rest. `frontier`'s bar is a step under the leader and never under
+  the rest. `frontier`'s bar is a step under where the leader may be,
+  its ability less its own error: Opus 5.6 arrived on twenty results at
+  1.92 ± 0.18, and a bar a step under 1.92 left the frontier to two labs
+  with Gemini 4 Neon at 1.61 outside it (2026-12-23). As the leader's
+  error narrows the bar rises toward a step under it. It is never under
   `strong`'s (where the best model here is within three steps of the
   floor, a third of the way is less than a step), and no bar is under
   the floor: with one lab's plan installed, or only models under the
