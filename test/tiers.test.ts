@@ -463,6 +463,26 @@ describe("select", () => {
     expect(share["lucky"]).toBeUndefined();
   });
 
+  it("sets the frontier a step under where the leader may be, not under what it measured", () => {
+    // A new leader on few results: 1.9 ± 0.18. A step (0.2) under 1.9 leaves out a model at
+    // 1.6; a step under 1.72 does not, and one at 1.45 is still a level down.
+    const fresh: TiersFile = {
+      ...file,
+      entries: [
+        entry("new-1", "alpha", 1.9, 9, { error: 0.18, benchmarks: 20 }),
+        entry("known-1", "beta", 1.6, 2, { error: 0.08 }),
+        entry("older-1", "gamma", 1.45, 3, { error: 0.08 }),
+        entry("delta-1", "delta", 0.6, 0.01),
+      ],
+    };
+    const level = Object.fromEntries(levelsOf(fresh).map((row) => [row.entry.model, row.level]));
+    expect(level).toMatchObject({ "new-1": "frontier", "known-1": "frontier" });
+    expect(level["older-1"]).not.toBe("frontier");
+    const share = perModel(standings(fresh, { level: 0, random: seeded(5) }, 1500));
+    expect(share["known-1"]).toBeGreaterThan(0.02);
+    expect(share["older-1"]).toBeUndefined();
+  });
+
   it("keeps a model far under the best out of the frontier, however unsure its ability", () => {
     // `wide` measures 0.6 under the leader with an error that would carry it there one draw in forty.
     const loose: TiersFile = {
