@@ -86,7 +86,6 @@ export const DEFAULTS: Record<string, Levels> = {
   "muse-spark-open": of("xhigh", "xhigh"),
   // Mistral
   "mistral-large-4": of("high", "high"),
-  "mistral-large-4-0": of("high", "high"),
   "mistral-medium-3-5": of("none", "high"),
   // The same model as the sources key it: Epoch by its dated id, BenchLM by its size.
   "mistral-medium-2604": of("none", "high"),

@@ -89,6 +89,9 @@ describe("model names", () => {
     expect(modelKey("claude-4.1-opus")).toBe("claude-opus-4-1");
     expect(modelKey("Kimi 3.1 Pro")).toBe("kimi-k3-1-pro");
     expect(modelKey("kimi-k3.1-pro")).toBe("kimi-k3-1-pro");
+    expect(modelKey("Mistral 5.0 Flash")).toBe("mistral-5-flash");
+    expect(modelKey("mistral-large-4.0")).toBe("mistral-large-4");
+    expect(modelKey("mistral-medium-3.5")).toBe("mistral-medium-3-5");
     expect(modelKey("deepseek-v3p2")).toBe("deepseek-v3-2");
     expect(modelKey("qwen3-235b-a22b")).toBe("qwen3-235b-a22b");
     // Terminal-Bench names a Claude without its family.
@@ -1735,7 +1738,14 @@ describe("the committed table", () => {
     for (const level of LEVELS) {
       const picked = select(file, { level, count: 3, random: seeded(1) });
       expect(picked.picks.length, level).toBe(3);
-      expect(new Set(picked.picks.map((e) => e.lab)).size, level).toBe(3);
+      // As many labs as the level has, up to the three asked for: a new leader can leave
+      // the frontier to two labs.
+      const labs = new Set(
+        levelsOf(file)
+          .filter((row) => row.level === level)
+          .map((row) => row.entry.lab),
+      ).size;
+      expect(new Set(picked.picks.map((e) => e.lab)).size, level).toBe(Math.min(3, labs));
     }
     // Every source that was read is named, with what it gave.
     expect(file.sources.filter((s) => s.files === 0).map((s) => s.name)).toEqual([]);
