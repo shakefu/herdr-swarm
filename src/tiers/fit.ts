@@ -94,6 +94,8 @@ export function modelKey(name: string): string {
       .replace(/^kimi-(?=\d)/, "kimi-k")
       .replace(/^doubao-(?=seed-)/, "")
       .replace(/(\d)p(\d)/g, "$1-$2")
+      // Mistral's `5.0` is its `5`: some sources write the zero (`mistral-5.0-flash`).
+      .replace(/^(mistral-(?:[a-z]+-)?\d+)-0(?=-|$)/, "$1")
   );
 }
 
