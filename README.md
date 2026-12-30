@@ -687,7 +687,10 @@ tokens. When no single weekly reset is available, `(7d)` marks the rolling
 total for today and the six preceding local dates.
 
 Token counts include cache activity where reported. They come from
-CodexBar's cost history or a provider's daily token chart. Quota windows
+CodexBar's cost history (requested explicitly with `--days 30`) or a provider's daily token chart.
+Missing cost dates count as zero only within established `historyDays` coverage.
+CodexBar's configured bucket timezone can differ from the local calendar;
+dated buckets take precedence over session totals. Quota windows
 can cover different periods and accounts. A dash or JSON `null` means
 the count is unavailable. Zero means a measured zero.
 
@@ -697,8 +700,11 @@ left as numbers or balances as strings) and, when known, `resetsAt` keyed
 by the same window names. For a weekly total, `week.basis` is `reset` or
 `rolling`, `week.start` gives the start time and `week.countedFrom` gives
 the earlier time actually counted when marked `~`. Only `--30d` adds
-`tokens30d`. A failed fetch leaves available rows in place,
-adds `incomplete` to the report, warns on stderr and exits 1.
+`tokens30d`. A provider error or explicitly incomplete history adds `partial: true`
+to that provider. A failed fetch or partial provider leaves available rows in
+place, adds `incomplete` to the report, warns on stderr and exits 1, including
+when history is incomplete and both fetches succeed. `tokenSource` identifies
+the WEEK source when available, otherwise the available token source.
 
 ### `herdr-swarm ls [--json] [--all]`
 

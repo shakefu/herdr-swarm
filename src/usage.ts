@@ -27,6 +27,8 @@ const row = z.object({
   daily: z.array(z.object({ date: z.string(), totalTokens: z.number().nullish() })).nullish(),
   sessionTokens: z.number().nullish(),
   last30DaysTokens: z.number().nullish(),
+  historyDays: z.number().int().positive().nullish(),
+  updatedAt: z.string().nullish(),
   historyCoverageIsEstablished: z.boolean().nullish(),
   rateWindowLabels: z.record(z.string(), z.string()).nullish(),
   usage: z
@@ -44,6 +46,7 @@ type Row = z.infer<typeof row>;
 interface Result {
   rows: Map<string, Row>;
   failed: boolean;
+  reason?: string;
 }
 
 // CodexBar may exit nonzero with usable results from the other providers.
@@ -51,7 +54,7 @@ function fetchRows(command: "usage" | "cost"): Promise<Result> {
   return new Promise((resolve, reject) => {
     execFile(
       "codexbar",
-      [command, "--json-only"],
+      [command, ...(command === "cost" ? ["--days", "30"] : []), "--json-only"],
       { timeout: 90_000, maxBuffer: 64 * 1024 * 1024 },
       (err, stdout) => {
         if (err?.code === "ENOENT") {
@@ -77,7 +80,16 @@ function fetchRows(command: "usage" | "cost"): Promise<Result> {
         } catch {
           failed = true;
         }
-        resolve({ rows, failed });
+        const reason = err
+          ? err.killed
+            ? "timed out"
+            : err.code === "EACCES"
+              ? "not executable"
+              : "command failed"
+          : failed
+            ? "invalid JSON results"
+            : undefined;
+        resolve({ rows, failed, reason });
       },
     );
   });
@@ -123,7 +135,9 @@ function resetHours(points: Map<string, number>, start: Date, now: Date) {
     return;
   let total = 0;
   for (const d = new Date(from); d < tomorrow && d <= now; d.setHours(d.getHours() + 1)) {
-    const value = points.get(localDate(d) + " " + String(d.getHours()).padStart(2, "0") + ":00");
+    const value =
+      points.get(localDate(d) + " " + String(d.getHours()).padStart(2, "0") + ":00") ??
+      points.get(localDate(d) + " " + d.getHours() + ":00");
     if (value == null) return;
     total += value;
   }
@@ -137,23 +151,39 @@ function tokens(cost: Row | undefined, usage: Row | undefined, today: Date, mont
     )?.chart?.points;
     return new Map(points?.map((p) => [p.label, p.value]));
   }
-  const local =
-    !!cost?.daily?.length || cost?.sessionTokens != null || cost?.last30DaysTokens != null;
-  const daily = local
-    ? new Map(cost?.daily?.map((d) => [d.date, d.totalTokens]))
-    : chart("Daily tokens");
-  const tokenSource = local ? (cost?.source ?? "cost") : daily.size ? "provider" : null;
-  if (cost?.sessionTokens != null) daily.set(localDate(today), cost.sessionTokens);
-  const tokensToday = daily.get(localDate(today)) ?? null;
+  const costDaily = new Map(cost?.daily?.map((d) => [d.date, d.totalTokens]));
+  const providerDaily = chart("Daily tokens");
+  const updated = cost?.updatedAt ? new Date(cost.updatedAt) : today;
+  const validUpdated = Number.isFinite(updated.getTime());
+  const anchor = validUpdated ? updated : today;
+  const coverageStart = cost?.historyDays ? localDate(daysAgo(anchor, cost.historyDays - 1)) : null;
+  // An empty scan needs explicit zero evidence; coverage alone is not a measurement.
+  const sparse =
+    cost?.historyCoverageIsEstablished === true &&
+    coverageStart != null &&
+    (costDaily.size > 0 || (cost?.daily?.length === 0 && cost.last30DaysTokens === 0));
+  function costValue(date: string) {
+    if (costDaily.has(date)) return costDaily.get(date);
+    return sparse && date >= coverageStart! && date <= localDate(anchor) ? 0 : undefined;
+  }
+  // Session totals never replace dated buckets or enter calendar sums.
+  const sessionToday =
+    validUpdated && localDate(updated) === localDate(today) ? cost?.sessionTokens : undefined;
+  const tokensToday =
+    costDaily.get(localDate(today)) ??
+    sessionToday ??
+    costValue(localDate(today)) ??
+    providerDaily.get(localDate(today)) ??
+    null;
 
-  // Cost history omits inactive dates. Provider charts must explicitly cover each date.
-  const sparse = !!cost?.daily?.length && cost.historyCoverageIsEstablished === true;
-  function sum(from: Date, first?: number) {
+  function sum(from: Date, value: (date: string) => number | null | undefined, first?: number) {
     let total = 0;
-    for (const d = new Date(from); d <= today; d.setDate(d.getDate() + 1)) {
+    // Derive each calendar date afresh: midnight DST transitions must not skip today.
+    for (let ago = 0; ; ago++) {
+      const d = daysAgo(today, ago);
       const date = localDate(d);
-      if (sparse && !daily.has(date)) continue;
-      const n = (d.getTime() === from.getTime() ? first : undefined) ?? daily.get(date);
+      if (date < localDate(from)) break;
+      const n = (date === localDate(from) ? first : undefined) ?? value(date);
       if (n == null) return null;
       total += n;
     }
@@ -163,10 +193,23 @@ function tokens(cost: Row | undefined, usage: Row | undefined, today: Date, mont
   const reset = weekStart(rateWindows(usage), today);
   const start = reset ?? daysAgo(today, 6);
   const day = daysAgo(start, 0);
+  const localWeek = sum(day, costValue);
   const hours =
-    !local && start > day ? resetHours(chart("Hourly tokens"), start, today) : undefined;
+    localWeek == null && start > day ? resetHours(chart("Hourly tokens"), start, today) : undefined;
   const countedFrom = hours?.from ?? day;
-  const tokensWeek = sum(day, hours?.total);
+  const providerWeek =
+    localWeek == null ? sum(day, (date) => providerDaily.get(date), hours?.total) : null;
+  const tokensWeek = localWeek ?? providerWeek;
+  const tokenSource =
+    localWeek != null
+      ? (cost?.source ?? "cost")
+      : providerWeek != null
+        ? "provider"
+        : costDaily.size || sessionToday != null || cost?.last30DaysTokens != null
+          ? (cost?.source ?? "cost")
+          : providerDaily.size
+            ? "provider"
+            : null;
   const week =
     tokensWeek == null
       ? undefined
@@ -179,7 +222,14 @@ function tokens(cost: Row | undefined, usage: Row | undefined, today: Date, mont
     tokensToday,
     tokensWeek,
     week,
-    ...(month ? { tokens30d: cost?.last30DaysTokens ?? sum(daysAgo(today, 29)) } : {}),
+    ...(month
+      ? {
+          tokens30d:
+            (cost?.historyDays == null || cost.historyDays >= 30 ? cost?.last30DaysTokens : null) ??
+            sum(daysAgo(today, 29), costValue) ??
+            sum(daysAgo(today, 29), (date) => providerDaily.get(date)),
+        }
+      : {}),
     tokenSource,
   };
 }
@@ -229,7 +279,7 @@ function quotas(usage: Row | undefined) {
         if (item.label === "API key remaining") remaining.key = item.value;
       }
     }
-    if (remaining.key) return { remaining };
+    if (remaining.balance || remaining.key) return { remaining };
   }
   for (const { title, window } of rateWindows(usage)) {
     if (window.usedPercent == null) continue;
@@ -253,12 +303,16 @@ function display(value: number | string): string {
 }
 
 export async function runUsage(json: boolean, month: boolean): Promise<number> {
-  const [usage, cost] = await Promise.all([fetchRows("usage"), fetchRows("cost")]);
   const today = new Date();
+  const [usage, cost] = await Promise.all([fetchRows("usage"), fetchRows("cost")]);
   const names = new Set([...usage.rows.keys(), ...cost.rows.keys()]);
   if (!names.size)
     throw new Error(
-      "No CodexBar results. Check enabled providers with codexbar usage and token history with codexbar cost.",
+      "No CodexBar results. " +
+        [usage.reason && "usage: " + usage.reason, cost.reason && "cost: " + cost.reason]
+          .filter(Boolean)
+          .join("; ") +
+        " Check enabled providers with codexbar usage and token history with codexbar cost.",
     );
   const incomplete: string[] = [];
   if (usage.failed) incomplete.push("usage");
@@ -267,7 +321,8 @@ export async function runUsage(json: boolean, month: boolean): Promise<number> {
     Array.from(names, (name) => {
       const u = usage.rows.get(name);
       const c = cost.rows.get(name);
-      const partial = u?.error || c?.error || c?.historyCoverageIsEstablished === false;
+      const partial =
+        u?.error != null || c?.error != null || c?.historyCoverageIsEstablished === false;
       if (partial) incomplete.push(name);
       return [
         name,
