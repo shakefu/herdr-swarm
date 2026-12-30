@@ -350,12 +350,12 @@ function quotas(usage: Row | undefined) {
     if (remaining.balance || remaining.key) return { remaining };
   }
   for (const { title, window, usageKnown } of rateWindows(usage)) {
-    // Unmeasured windows report a placeholder percentage, not real headroom.
-    if (usageKnown === false) continue;
-    if (window.usedPercent == null) continue;
     const key = labelFor(title, window.windowMinutes);
-    remaining[key] = Number(Math.max(0, 100 - window.usedPercent).toFixed(4));
-    if (window.resetsAt) resetsAt[key] = window.resetsAt;
+    const measured = usageKnown !== false && window.usedPercent != null;
+    if (window.resetsAt && (measured || !(key in resetsAt))) resetsAt[key] = window.resetsAt;
+    // Unmeasured windows report a placeholder percentage, not real headroom.
+    if (!measured) continue;
+    remaining[key] = Number(Math.max(0, 100 - window.usedPercent!).toFixed(4));
   }
   return { remaining, ...(Object.keys(resetsAt).length ? { resetsAt } : {}) };
 }

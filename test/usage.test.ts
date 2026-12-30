@@ -725,7 +725,7 @@ it("does not let a synthetic sparse zero override the provider's count after loc
   });
 });
 
-it("omits unmeasured windows from remaining without hiding measured summaries", () => {
+it("omits unmeasured windows from remaining without hiding measured summaries or resets", () => {
   const measured = { usedPercent: 20, windowMinutes: 300, resetsAt: "2027-01-01T00:00:00Z" };
   fake(
     [
@@ -735,10 +735,19 @@ it("omits unmeasured windows from remaining without hiding measured summaries", 
           primary: measured,
           extraRateWindows: [
             // A reset-only window CodexBar cannot measure reports a 0 placeholder.
-            { title: "Claude 5-hour", window: { usedPercent: 0 }, usageKnown: false },
+            {
+              title: "Claude 5-hour",
+              window: { usedPercent: 0, resetsAt: "2027-01-02T18:00:00Z" },
+              usageKnown: false,
+            },
             // A disabled window repeats the measured summary; it must not
-            // suppress the primary during deduplication.
+            // suppress the primary during deduplication or override a measured reset.
             { title: "Claude weekly", window: measured, usageKnown: false },
+            {
+              title: "primary",
+              window: { usedPercent: 0, resetsAt: "2027-01-03T00:00:00Z" },
+              usageKnown: false,
+            },
           ],
         },
       },
@@ -747,5 +756,9 @@ it("omits unmeasured windows from remaining without hiding measured summaries", 
   );
   const { providers } = JSON.parse(run("--json").stdout);
   expect(providers.antigravity.remaining).toEqual({ primary: 80 });
-  expect(providers.antigravity.resetsAt).toEqual({ primary: "2027-01-01T00:00:00Z" });
+  expect(providers.antigravity.resetsAt).toEqual({
+    primary: "2027-01-01T00:00:00Z",
+    "Claude 5h": "2027-01-02T18:00:00Z",
+    "Claude week": "2027-01-01T00:00:00Z",
+  });
 });
