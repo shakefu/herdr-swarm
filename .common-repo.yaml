@@ -38,3 +38,8 @@
     GH_APP_ID_SECRET: BOT_CLIENT_ID
     GH_APP_KEY_SECRET: BOT_PRIVATE_KEY
     GH_APP_OWNER: shakefu
+# Stamp the bumped version into package.json before cog commits and tags the
+# release so `herdr-swarm --version` matches the published git tag.
+- toml:
+    source: .common-repo/cog-pre-bump.toml
+    dest: cog.toml
