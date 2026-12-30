@@ -345,7 +345,13 @@ describe("shepherd watcher", () => {
     await until(() => w.watcher.working() === 1, "working before clear");
     tell(child, "say back at shell prompt");
     tell(child, "clear");
-    const cleared = await w.next("idle", child, 2);
+    await until(() => w.watcher.settling(), "pending clear");
+    let premature = false;
+    const check = setInterval(() => {
+      if (!w.watcher.settling() && w.of("idle", child).length < 2) premature = true;
+    }, 5);
+    const cleared = await w.next("idle", child, 2).finally(() => clearInterval(check));
+    expect(premature).toBe(false);
     expect(cleared).toMatchObject({
       type: "idle",
       terminal: child,
@@ -360,6 +366,17 @@ describe("shepherd watcher", () => {
     await w.next("exit", child);
     await sleep(200);
     expect(w.of("idle", child)).toHaveLength(2);
+  });
+
+  it("keeps the working transition when clear is immediately followed by idle", async () => {
+    const w = await watch({ clearSettleMs: 500 } as WatcherOptions);
+    const child = await probe(w.me, []);
+    await w.next("joined", child);
+    tell(child, "working");
+    tell(child, "clear");
+    tell(child, "idle interrupted");
+    expect(await w.next("idle", child)).toMatchObject({ msg: "interrupted" });
+    expect(w.watcher.settling()).toBe(false);
   });
 
   it("reports an exit code, ignores grandchildren and never reports itself", async () => {

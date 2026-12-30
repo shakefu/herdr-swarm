@@ -1332,13 +1332,29 @@ export async function wait(
   if (opts.signal?.aborted) stop.abort();
   else opts.signal?.addEventListener("abort", onAbort, { once: true });
   const timeoutMs = Math.max(0, timeoutSeconds) * 1000;
-  const callerWakeup = startCallerWakeup(new Set(terminals), stop.signal);
+  let message: CallerMessage | undefined;
+  const closeCaller = startCallerWakeup(new Set(terminals), stop.signal, (incoming) => {
+    message = incoming;
+    stop.abort();
+  });
   let outcomes: PromiseSettledResult<WaitResult>[];
   try {
     outcomes = await Promise.allSettled(
       terminals.map(async (terminal) => {
         try {
-          return await waitOne(terminal, timeoutMs, stop.signal, callerWakeup);
+          const result = await waitOne(terminal, timeoutMs, stop.signal);
+          // All routes return a timeout snapshot on cancellation. Preserve the
+          // caller's wakeup while still awaiting cleanup of hc and remote exec.
+          if (message && !result.settled) {
+            return {
+              ...result,
+              settled: true,
+              reason: "message" as const,
+              reply: null,
+              ...message,
+            };
+          }
+          return result;
         } finally {
           // The first to settle, time out or fail ends the others: a rejection must
           // not leave them holding sockets or `hc wait` processes until the timeout.
@@ -1347,7 +1363,7 @@ export async function wait(
       }),
     );
   } finally {
-    callerWakeup.close();
+    closeCaller();
     // The daemon waits many times on one per-task signal: a listener left
     // behind per wait would pile up there.
     opts.signal?.removeEventListener("abort", onAbort);
@@ -1366,28 +1382,23 @@ interface CallerMessage {
   from?: string;
 }
 
-interface CallerWakeup {
-  readonly promise: Promise<CallerMessage | null>;
-  close(): void;
-}
-
 /**
  * Watch the caller's own local bridge (when `HC_TERMINAL_ID` names one not in
  * `waited`) for an inbound prompt or an unpaused sibling `<swarm-events>`
- * report while `wait` blocks on a bridge target, mirroring `hc wait`'s
+ * report while `wait` blocks on any target, mirroring `hc wait`'s
  * `reason: "message"` wakeup so a blocked `wait` cannot starve a turn kick.
  */
-function startCallerWakeup(waited: Set<string>, signal: AbortSignal): CallerWakeup {
+function startCallerWakeup(
+  waited: Set<string>,
+  signal: AbortSignal,
+  settle: (msg: CallerMessage) => void,
+): () => void {
   const caller = whoami();
   if (!caller || isRemote(caller) || waited.has(caller) || signal.aborted) {
-    return { promise: new Promise<CallerMessage | null>(() => undefined), close: () => undefined };
+    return () => undefined;
   }
   let client: BridgeClient | null = null;
   let closed = false;
-  let settle: (msg: CallerMessage | null) => void = () => undefined;
-  const promise = new Promise<CallerMessage | null>((resolve) => {
-    settle = resolve;
-  });
   const close = (): void => {
     if (closed) return;
     closed = true;
@@ -1479,14 +1490,13 @@ function startCallerWakeup(waited: Set<string>, signal: AbortSignal): CallerWake
     if (!closed) inbox.on(handle);
   })();
 
-  return { promise, close };
+  return close;
 }
 
 async function waitOne(
   terminal: string,
   timeoutMs: number,
   signal: AbortSignal,
-  callerWakeup?: CallerWakeup,
 ): Promise<WaitResult> {
   const info = await hcGet(terminal);
   if (info.state === "finished") return exited(info);
@@ -1496,7 +1506,7 @@ async function waitOne(
     return result === NO_SWARM ? waitHc(info, timeoutMs, signal) : result;
   }
   try {
-    return await waitBridge(info, timeoutMs, signal, callerWakeup);
+    return await waitBridge(info, timeoutMs, signal);
   } catch (err) {
     // The bridge may have gone away between `hc get` and the connect.
     const now = await hcGet(terminal).catch(() => null);
@@ -1533,6 +1543,7 @@ async function waitRemote(
     }
     // The remote printed its bare address.
     result.terminal = address;
+    if (result.waitingOn) result.waitingOn = result.waitingOn.map((t) => fromShepherd(address, t));
     if (result.settled || signal.aborted || Date.now() >= deadline) return result;
   }
 }
@@ -1729,13 +1740,11 @@ async function waitBridge(
   info: HcTerminal,
   timeoutMs: number,
   signal: AbortSignal,
-  callerWakeup?: CallerWakeup,
 ): Promise<WaitResult> {
   return withBridge(info, async (client, hello, inbox) => {
     const first = hello.state;
     const model = modelFrom(first);
     let reason = settledReason(model);
-    let wokeFrom: string | undefined;
     // What arrived with the hello reply is newer than its snapshot (the bridge
     // broadcasts to a client only after answering its hello): fold it in first.
     for (const e of inbox.drain()) {
@@ -1760,13 +1769,6 @@ async function waitBridge(
           const r = settledReason(model);
           if (r) finish(r);
         });
-        if (callerWakeup) {
-          void callerWakeup.promise.then((msg) => {
-            if (!msg || done) return;
-            wokeFrom = msg.from;
-            finish("message");
-          });
-        }
         if (signal.aborted) finish(null);
         else signal.addEventListener("abort", onAbort, { once: true });
       });
@@ -1794,10 +1796,9 @@ async function waitBridge(
       ...(waitingOn && waitingOn.length > 0 ? { waitingOn } : {}),
       stopReason: model.stopReason,
       turn: model.turn,
-      reply: reason === "message" ? null : capTail(agentText(state, model.turn), REPLY_CAP),
+      reply: capTail(agentText(state, model.turn), REPLY_CAP),
       pendingPermissions: model.pending,
       exit: model.exit,
-      ...(reason === "message" && wokeFrom ? { from: wokeFrom } : {}),
     };
   });
 }

@@ -341,7 +341,9 @@ error, when the agent exits, when a prompt or an unpaused sibling shepherd
 event arrives on the caller's own terminal (`message`, with `from`), or at
 the timeout (`settled: false`; call again). On a bridge target, `running`
 and optional `statusMsg` / `waitingOn` expose whether a shepherd is
-actively in a turn or waiting between turns on working members. With
+actively in a turn or waiting between turns on working members. Remote
+workers in `waitingOn` carry their machine prefix. Caller messages cancel
+local socket, hc and remote exec waits through the same abort signal. With
 several terminals it returns when the first settles. `reply` is the agent
 text of the last turn, capped; `read` gives more.
 

@@ -872,6 +872,7 @@ export class Watcher {
     const prevMsg = t.member.msg;
     const prevBlocked = t.blocked;
     const next = stateOf(status);
+    const clearedWorking = t.idleTimer !== null;
     if (next !== null) this.clearIdleTimer(t);
     if (status?.app) t.app = status.app;
     t.member.status = next;
@@ -905,7 +906,7 @@ export class Watcher {
         t.doneTurn = t.member.turn;
         await this.emitDone(t);
       }
-    } else if (next === "idle" && prev === "working") {
+    } else if (next === "idle" && (prev === "working" || clearedWorking)) {
       await this.emitIdle(t);
     } else if (next === null && prev === "working") {
       this.armClear(t, this.opts.clearSettleMs ?? CLEAR_SETTLE_MS);
@@ -946,11 +947,12 @@ export class Watcher {
    * status (a TUI that exited back to its shell), wake the shepherd with `idle`.
    */
   private async clearDue(t: Tracked): Promise<void> {
-    if (!t.idleTimer) return;
-    t.idleTimer = null;
-    if (!this.tracked.has(t.member.terminal) || t.member.status !== null) return;
+    // Keep settling() true until the lookup hands off to exit or enrichment.
+    const timer = t.idleTimer;
+    if (!timer) return;
     const record = await this.lookup(t.member.terminal);
-    if (!this.tracked.has(t.member.terminal) || t.member.status !== null) return;
+    if (t.idleTimer !== timer) return;
+    t.idleTimer = null;
     if (record === null) {
       this.exit(t, "removed", null);
       return;

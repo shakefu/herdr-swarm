@@ -282,7 +282,7 @@ describe("the CLI ops", () => {
         settled: false,
         reason: "timeout",
         status: "working",
-        statusMsg: "waiting on 1 agent",
+        statusMsg: "\x1b[32mwaiting\x1b[0m on 1 agent",
         running: false,
         waitingOn: ["lab/t4"],
         reply: null,

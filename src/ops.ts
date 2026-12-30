@@ -28,7 +28,7 @@ import {
   type AnswerMenuResult,
   type WaitResult,
 } from "./swarm.ts";
-import { positiveNumber as positive, printJson as print } from "./util.ts";
+import { positiveNumber as positive, printable, printJson as print } from "./util.ts";
 
 export const OPS = [
   "prompt",
@@ -73,7 +73,7 @@ export function formatWait(result: WaitResult): string {
   const tail = [
     result.reason,
     result.status
-      ? `status ${result.status}${result.statusMsg ? ` (${result.statusMsg})` : ""}`
+      ? `status ${result.status}${result.statusMsg ? ` (${printable(result.statusMsg)})` : ""}`
       : null,
     result.settled ? null : result.running === false ? "idle waiting" : "still running",
   ]

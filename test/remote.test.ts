@@ -459,13 +459,38 @@ describe("a machine without herdr-swarm", () => {
 });
 
 describe("a shepherd on a machine", () => {
+  it("wakes a remote wait on a local caller prompt", async () => {
+    const caller = await spawnChild({ agent: "fake" });
+    const slow = await spawnChild({ template: "slow", task: "take your time", on: "lab" });
+    process.env.HC_TERMINAL_ID = caller.terminal;
+    try {
+      const before = execs("lab").length;
+      const waiting = wait([slow.terminal], 15);
+      for (
+        let i = 0;
+        i < 100 &&
+        !execs("lab")
+          .slice(before)
+          .some((argv) => argv[1] === "wait");
+        i++
+      )
+        await sleep(30);
+      await prompt(caller.terminal, '<hc from="t99">check in</hc>');
+      expect((await waiting)[0]).toMatchObject({ settled: true, reason: "message", from: "t99" });
+    } finally {
+      process.env.HC_TERMINAL_ID = "t1";
+      await kill(slow.terminal, false);
+      await kill(caller.terminal, false);
+    }
+  }, 30000);
+
   it("is stopped, and adopts and releases, through herdr-swarm there", async () => {
     writeFileSync(
       path.join(fake.machine("lab").home, ".config", "herdr-core", "templates", "shep.md"),
       "---\nname: shep\ndescription: Runs a group\ncommand: herdr-swarm run fake --shepherd\n---\nYou run a group.\n",
     );
     const shep = await spawnChild({ template: "shep", on: "lab" });
-    const worker = await spawnChild({ agent: "fake", on: "lab" });
+    const worker = await spawnChild({ template: "slow", task: "work", on: "lab" });
     const bare = (address: string): string => splitAddress(address).terminal;
     await wait([shep.terminal], 10);
 
@@ -481,6 +506,10 @@ describe("a shepherd on a machine", () => {
     ]);
     expect(fake.get(worker.terminal)!.labels[SHEPHERD_LABEL]).toBe(bare(shep.terminal));
 
+    expect((await wait([shep.terminal], 1))[0]).toMatchObject({
+      settled: false,
+      waitingOn: [worker.terminal],
+    });
     expect(await stopShepherd(shep.terminal)).toEqual({
       interrupted: [worker.terminal],
       failed: [],

@@ -523,9 +523,10 @@ Next = {
 tail of the screen for a TUI member. A member whose status becomes
 `working` or `idle` changes `members` and produces no event, except
 `ready` (below) and `idle` when the member dropped from `working` to
-`idle` (or cleared its status back to a live shell) without `done`. The
-shepherd's own terminal is never a member and never the subject of an
-event.
+`idle` (or cleared its status back to a live shell) without `done`. A
+clear followed immediately by idle yields one idle event. The watcher
+keeps the transition pending through the terminal lookup. The shepherd's
+own terminal is never a member and never the subject of an event.
 
 A member started from a template gets the template's body and its task as
 one first message, typed by hc once the program reports a status. A

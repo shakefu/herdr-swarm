@@ -748,6 +748,11 @@ describe("herdr-swarm mcp", () => {
     const { tools } = await client.listTools();
     const waitTool = tools.find((t) => t.name === "wait")!;
     expect(JSON.stringify(waitTool.inputSchema)).toContain("default 120");
+    for (const name of ["delegate", "delegate_wait"]) {
+      expect(JSON.stringify(tools.find((t) => t.name === name)!.inputSchema)).toContain(
+        "default 600",
+      );
+    }
 
     const parentPort = fake.get("t1")!.labels["herdr.swarm.port"]!;
     const slow = await fake.run(
