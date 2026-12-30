@@ -49,6 +49,23 @@ interface Result {
   reason?: string;
 }
 
+// CodexBar 0.88.0 answers a quota-only setup's cost query with a single
+// structured command error naming no cost-capable provider; that envelope
+// means cost data is unavailable, not that the command failed.
+function isUnsupportedCostEnvelope(value: unknown): boolean {
+  if (typeof value !== "object" || value === null) return false;
+  const record = value as { provider?: unknown; source?: unknown; error?: unknown };
+  if (record.provider !== "cli" || record.source !== "cli") return false;
+  if (typeof record.error !== "object" || record.error === null) return false;
+  const error = record.error as { kind?: unknown; code?: unknown; message?: unknown };
+  return (
+    error.kind === "args" &&
+    error.code === 1 &&
+    typeof error.message === "string" &&
+    error.message.startsWith("Error: cost is only supported for ")
+  );
+}
+
 // CodexBar may exit nonzero with usable results from the other providers.
 function fetchRows(command: "usage" | "cost"): Promise<Result> {
   return new Promise((resolve, reject) => {
@@ -70,11 +87,17 @@ function fetchRows(command: "usage" | "cost"): Promise<Result> {
         try {
           const data: unknown = JSON.parse(stdout);
           if (!Array.isArray(data)) failed = true;
-          else {
+          else if (command === "cost" && data.length === 1 && isUnsupportedCostEnvelope(data[0])) {
+            resolve({ rows, failed: false, reason: undefined });
+            return;
+          } else {
             for (const value of data) {
               const parsed = row.safeParse(value);
-              if (parsed.success) rows.set(parsed.data.provider, parsed.data);
-              else failed = true;
+              if (!parsed.success) failed = true;
+              else if (parsed.data.provider === "cli") {
+                // A command-level error record; it is never a provider.
+                failed = true;
+              } else rows.set(parsed.data.provider, parsed.data);
             }
           }
         } catch {
@@ -168,7 +191,11 @@ function tokens(cost: Row | undefined, usage: Row | undefined, today: Date, mont
       (cost?.daily?.length === 0 && cost.last30DaysTokens === 0));
   function costValue(date: string) {
     if (costDaily.has(date)) return costDaily.get(date);
-    return sparse && date >= coverageStart! && date <= localDate(anchor) ? 0 : undefined;
+    // A synthetic sparse zero never overrides a real provider count: the cost
+    // bucket day can trail the local date when the bucket timezone is behind.
+    return sparse && !providerDaily.has(date) && date >= coverageStart! && date <= localDate(anchor)
+      ? 0
+      : undefined;
   }
   // Session totals never replace dated buckets or enter calendar sums.
   const sessionToday =

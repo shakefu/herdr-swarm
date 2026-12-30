@@ -634,3 +634,90 @@ it("attributes only reported counts to their actual source", () => {
     tokenSource: "local",
   });
 });
+
+// The exact envelope CodexBar 0.88.0 prints for `cost` on a quota-only setup.
+const unsupportedCostEnvelope = [
+  {
+    provider: "cli",
+    source: "cli",
+    error: {
+      kind: "args",
+      message:
+        "Error: cost is only supported for Antigravity, Claude, Codex, Grok, Grok Build, Muse Code, OpenCode Go, Pi.",
+      code: 1,
+    },
+  },
+];
+
+it("treats the unsupported-cost CLI envelope as unavailable cost data", () => {
+  fake(
+    [{ provider: "zai", usage: { primary: { usedPercent: 30 } } }],
+    unsupportedCostEnvelope,
+    0,
+    1,
+  );
+  const result = run("--json");
+  expect(result.status).toBe(0);
+  const report = JSON.parse(result.stdout);
+  expect(report.incomplete).toBeUndefined();
+  expect(report.providers.cli).toBeUndefined();
+  expect(report.providers.zai).toMatchObject({ remaining: { primary: 70 } });
+});
+
+it("surfaces a non-matching CLI error record without creating providers.cli", () => {
+  fake(
+    [{ provider: "zai", usage: { primary: { usedPercent: 30 } } }],
+    [
+      {
+        provider: "cli",
+        source: "cli",
+        error: { kind: "args", message: "Error: cost failed to load history", code: 2 },
+      },
+    ],
+    0,
+    1,
+  );
+  const result = run("--json");
+  expect(result.status).toBe(1);
+  const report = JSON.parse(result.stdout);
+  expect(report.providers.cli).toBeUndefined();
+  expect(report.incomplete).toEqual(["cost"]);
+  expect(report.providers.zai).toMatchObject({ remaining: { primary: 70 } });
+});
+
+it("does not let a synthetic sparse zero override the provider's count after local midnight", () => {
+  fake(
+    [
+      {
+        provider: "codex",
+        usage: {
+          details: [
+            {
+              chart: {
+                title: "Daily tokens",
+                unit: "tokens",
+                points: [{ label: dated(0), value: 500 }],
+              },
+            },
+          ],
+        },
+      },
+    ],
+    [
+      {
+        provider: "codex",
+        daily: [{ date: dated(1), totalTokens: 5 }],
+        historyDays: 30,
+        historyCoverageIsEstablished: true,
+        updatedAt: dated(0) + "T00:30:00",
+      },
+    ],
+  );
+  // CodexBar's bucket timezone trails the local date, so today's cost bucket
+  // does not exist yet; the provider chart's real count must win over a
+  // synthetic sparse 0.
+  expect(JSON.parse(run("--json").stdout).providers.codex).toMatchObject({
+    tokensToday: 500,
+    tokenSource: "provider",
+  });
+});

@@ -688,10 +688,13 @@ total for today and the six preceding local dates.
 
 Token counts include cache activity where reported. They come from
 CodexBar's cost history (requested explicitly with `--days 30`) or a provider's daily token chart.
-Missing cost dates count as zero only within established `historyDays` coverage.
+Missing cost dates count as zero only within established `historyDays` coverage,
+and an inferred sparse zero never overrides a provider chart count for the same date.
 CodexBar's configured bucket timezone can differ from the local calendar;
 dated buckets, including established sparse zeros, take precedence over session totals.
 Invalid update timestamps and tokenless daily rows cannot establish omitted zeros.
+On a quota-only setup, CodexBar's unsupported-cost answer means cost data is
+unavailable, not a failed report.
 30D aggregates require a current update and coverage not marked incomplete, with
 at least 30 history days when supplied; otherwise dated buckets are summed. Quota windows
 can cover different periods and accounts. A dash or JSON `null` means

@@ -1922,9 +1922,16 @@ report's local date (assume the report date when absent). Dated buckets
 cannot establish sparse coverage, and tokenless daily rows are not evidence
 for omitted zero dates. A 30D aggregate requires coverage not explicitly marked
 incomplete, a valid update on the report date, and at least 30 history days
-when that field is supplied; otherwise sum dated buckets. CodexBar's configured cost bucket timezone is not exposed
+when that field is supplied; otherwise sum dated buckets. An inferred sparse
+zero never overrides a provider chart count for the same date. CodexBar's
+configured cost bucket timezone is not exposed
 in these rows, so daily dates remain as supplied and can differ from the
 local calendar. Calendar sums never insert session totals.
+
+CodexBar reports command-level errors as a `cli` record, which never joins as
+a provider. On `cost`, a lone unsupported-cost envelope from a quota-only
+setup means cost data is unavailable rather than failed; any other `cli`
+record marks its command incomplete.
 
 WEEK starts seven days before the next valid weekly reset. A provider-wide
 week takes precedence over model windows. Without a single usable reset,
