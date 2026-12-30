@@ -34,6 +34,7 @@ import { formatSwarm, listSwarm } from "./swarm.ts";
 import { runTunnel } from "./tunnel.ts";
 import { ensureNodeOnPath } from "./paths.ts";
 import { listSessions } from "./sessions.ts";
+import { runUsage } from "./usage.ts";
 import { VERSION } from "./version.ts";
 import { errorMessage, positiveNumber } from "./util.ts";
 
@@ -49,6 +50,7 @@ usage:
   herdr-swarm spawn <agent> [--resume ID] [--additional-directory DIR] [--template NAME] [--task TEXT] [--cwd DIR] [--permissions MODE] [--space ID] [--tab ID] [--on MACHINE] [--name NAME] [--model VALUE] [--effort VALUE] [--shepherd [--gsd [--golden [--triage SPEC]]]]
   herdr-swarm spawn [<agent>] --level LEVEL [--avoid MODEL,... [--strict]] [--fast] [--resellers] ...   (the model picked by level: frontier|strong|standard|cheap|weak)
   herdr-swarm models [--level LEVEL [--count N] [--avoid MODEL,... [--strict]] [--fast]] [--agent NAME] [--resellers] [--json]   (what can be run here by level, or picks at one)
+  herdr-swarm usage [--json]                                        (tokens used and quota left by provider, via CodexBar)
   herdr-swarm ls [--json] [--all]
   herdr-swarm prompt|wait|read|cancel|kill|answer|keys|answer-menu|command <terminal> ... [--json]  (prompt --help)
   herdr-swarm config <terminal> [<id|model|effort> <value>] [--json]            (model, effort, mode of a bridge)
@@ -241,6 +243,19 @@ async function main(argv: string[]): Promise<number> {
       const text = values.json ? JSON.stringify(members, null, 2) : formatSwarm(members);
       if (text) process.stdout.write(`${text}\n`);
       return 0;
+    }
+    case "usage": {
+      const { values } = parseArgs({
+        args: rest,
+        options: { json: { type: "boolean" }, help: { type: "boolean", short: "h" } },
+      });
+      if (values.help) {
+        process.stdout.write(
+          "herdr-swarm usage [--json]\nTokens today and over 30 days, with quota left for each enabled CodexBar provider.\n",
+        );
+        return 0;
+      }
+      return runUsage(values.json === true);
     }
     case "models": {
       const { values } = parseArgs({
