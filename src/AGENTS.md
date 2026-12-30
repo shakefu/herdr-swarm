@@ -8,7 +8,7 @@
   shepherd's `stop`, `adopt`, `release`), and `triage-label` and
   `triage-eval` over `gsd/corpus.ts`.
 - `usage.ts`: optional CodexBar CLI integration. Joins token history and quota
-  windows by provider for `usage [--json]`.
+  windows by provider for `usage [--json] [--30d]`.
 - `sessions.ts`: one-shot native ACP session listing, local resume lock and live-session guard.
 - `bridge.ts`: `run`, one process per agent: spawns the adapter, the ACP
   client, the turn queue and the turns the agent runs by itself

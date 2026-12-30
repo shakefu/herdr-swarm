@@ -1907,9 +1907,19 @@ opus`), and nothing can change it from outside afterwards; A2A exposes
 results by provider ID, keeping providers seen on either side. The report
 is independent of agent selection and never changes the limit marks.
 
-The default cost period supplies today's `sessionTokens` and
-`last30DaysTokens`. For providers with only a daily token chart, the
-30-day total requires a point for each local date including today.
+The default cost period supplies today's `sessionTokens`, daily history
+and the optional `--30d` total. Cost history with established coverage
+can omit inactive dates. Provider token charts need a point for each date
+in the requested period.
+
+WEEK starts seven days before the next valid weekly reset. A provider-wide
+week takes precedence over model windows. Without a single usable reset,
+count today and the previous six local dates. For a reset within a day,
+use the provider's hourly chart if it covers the remainder of that day
+through the report time. Otherwise include that whole day. Mark an early
+start with `~` and expose both timestamps in JSON. Keep the original
+daily totals for TODAY and 30D.
+
 Quota windows keep their own names and reset times. OpenRouter's account
 balance and key allowance are separate. The CLI projects these fields
 into a table or JSON and leaves out identities, project lists and raw

@@ -82,24 +82,28 @@ it("joins by provider, preserves zero and reset times, and emits only report fie
   const { providers } = JSON.parse(result.stdout);
   expect(providers.claude).toEqual({
     tokensToday: 0,
-    tokens30d: 1234567,
+    tokensWeek: null,
     tokenSource: "local",
     remaining: { "5h": 0, week: 87.5, Fable: 100 },
     resetsAt: { "5h": resetsAt },
   });
   expect(providers.kimi).toMatchObject({
     tokensToday: null,
-    tokens30d: null,
+    tokensWeek: null,
     remaining: { "5h": 100 },
   });
   expect(providers.codex).toMatchObject({ tokensToday: 1234, remaining: {} });
   const { stdout } = run();
-  expect(stdout).toMatch(/claude +0 +1.23M +5h 0%, week 88%, Fable 100%/);
+  expect(stdout).toMatch(/TODAY +WEEK +REMAINING/);
+  expect(stdout).toMatch(/claude +0 +— +5h 0%, week 88%, Fable 100%/);
   expect(stdout).toMatch(/kimi +— +— +5h 100%/);
-  expect(stdout).toMatch(/codex +1.23K +6.31B +—/);
+  expect(stdout).toMatch(/codex +1.23K +— +—/);
+  const extended = run("--30d").stdout;
+  expect(extended).toMatch(/TODAY +WEEK +30D +REMAINING/);
+  expect(extended).toMatch(/codex +1.23K +— +6.31B +—/);
 });
 
-it("uses exactly 30 local calendar dates from a daily chart and refuses a partial sum", () => {
+it("counts seven local dates by default and requires full chart coverage for each period", () => {
   const day = new Date();
   const points = Array.from({ length: 31 }, (_, i) => {
     const label = day.toLocaleDateString("sv-SE");
@@ -111,13 +115,23 @@ it("uses exactly 30 local calendar dates from a daily chart and refuses a partia
     [
       { provider: "zai", usage: { details: [{ chart }] } },
       {
+        provider: "short",
+        usage: { details: [{ chart: { ...chart, points: points.slice(0, 6) } }] },
+      },
+      {
         provider: "incomplete",
         usage: { details: [{ chart: { ...chart, points: points.slice(0, 29) } }] },
       },
     ],
     [],
   );
-  const { providers } = JSON.parse(run("--json").stdout);
+  const normal = JSON.parse(run("--json").stdout).providers;
+  expect(normal.zai).toMatchObject({ tokensWeek: 21, week: { basis: "rolling" } });
+  expect(normal.zai).not.toHaveProperty("tokens30d");
+  expect(normal.short.tokensWeek).toBeNull();
+  expect(run().stdout).toContain("21 (7d)");
+  const { providers } = JSON.parse(run("--30d", "--json").stdout);
+  expect(providers.incomplete.tokensWeek).toBe(21);
   expect(providers.zai).toMatchObject({ tokensToday: 0, tokens30d: 435, tokenSource: "provider" });
   expect(providers.incomplete.tokens30d).toBeNull();
 });
@@ -175,5 +189,120 @@ it("keeps successful rows on nonzero exit without leaking raw diagnostics", () =
       claude: { partial: true, tokensToday: 10 },
       other: { remaining: { primary: 96 } },
     },
+  });
+});
+
+it("uses the provider reset, marks a partial first day, and rolls seven days for ambiguous or stale resets", () => {
+  box.env.TZ = "UTC";
+  const now = new Date();
+  const day = (ago: number) =>
+    new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() - ago));
+  const weekly = (ago: number, hours = 0) => ({
+    usedPercent: 20,
+    windowMinutes: 10080,
+    resetsAt: new Date(day(ago - 7).getTime() + hours * 3600000).toISOString(),
+  });
+  const daily = Array.from({ length: 9 }, (_, i) => ({
+    date: day(i).toISOString().slice(0, 10),
+    totalTokens: i + 1,
+  }));
+  const extraRateWindows = [
+    { title: "A weekly", window: weekly(1) },
+    { title: "B weekly", window: weekly(4) },
+  ];
+  const usage = [
+    {
+      provider: "claude",
+      rateWindowLabels: { secondary: "Weekly" },
+      usage: {
+        primary: { ...weekly(4), windowMinutes: 300 },
+        secondary: weekly(2, 12),
+        extraRateWindows,
+      },
+    },
+    { provider: "midnight", usage: { extraRateWindows: [extraRateWindows[0]] } },
+    { provider: "mixed", usage: { extraRateWindows } },
+    { provider: "stale", usage: { secondary: weekly(8) } },
+    { provider: "sparse", usage: { secondary: weekly(3) } },
+  ];
+  fake(
+    usage,
+    usage.map(({ provider }) => ({
+      provider,
+      daily: provider === "sparse" ? daily.slice(0, 2) : daily,
+      historyCoverageIsEstablished: true,
+      last30DaysTokens: 999,
+    })),
+  );
+  const { providers } = JSON.parse(run("--json", "--30d").stdout);
+  expect(providers.claude).toMatchObject({
+    tokensToday: 1,
+    tokensWeek: 6,
+    tokens30d: 999,
+    week: {
+      basis: "reset",
+      start: new Date(day(2).getTime() + 43200000).toISOString(),
+      countedFrom: day(2).toISOString(),
+    },
+  });
+  expect(providers.midnight.tokensWeek).toBe(3);
+  expect(providers.midnight.week).toEqual({ basis: "reset", start: day(1).toISOString() });
+  for (const name of ["mixed", "stale"]) {
+    expect(providers[name]).toMatchObject({
+      tokensWeek: 28,
+      week: { basis: "rolling", start: day(6).toISOString() },
+    });
+  }
+  expect(providers.sparse.tokensWeek).toBe(3);
+  expect(run().stdout).toMatch(/claude +1 +~6 /);
+});
+
+it("refines a mid-day reset with hourly data only if every needed hour is present", () => {
+  box.env.TZ = "UTC";
+  const today = new Date().toISOString().slice(0, 10);
+  const yesterday = new Date(Date.parse(today) - 86400000).toISOString().slice(0, 10);
+  const start = Date.parse(yesterday + "T21:30:00Z");
+  const resetsAt = new Date(start + 7 * 86400000).toISOString();
+  const daily = {
+    title: "Daily tokens",
+    unit: "tokens",
+    points: [
+      { label: today, value: 10 },
+      { label: yesterday, value: 100 },
+    ],
+  };
+  const points = [20, 21, 22, 23].map((hour) => ({
+    label: yesterday + " " + hour + ":00",
+    value: 2,
+  }));
+  fake(
+    ["zai", "gap"].map((provider) => ({
+      provider,
+      rateWindowLabels: { primary: "Weekly" },
+      usage: {
+        primary: { usedPercent: 50, resetsAt },
+        details: [
+          { chart: daily },
+          {
+            chart: {
+              title: "Hourly tokens",
+              unit: "tokens",
+              points: provider === "gap" ? points.slice(0, 3) : points,
+            },
+          },
+        ],
+      },
+    })),
+    [],
+  );
+  const { providers } = JSON.parse(run("--json").stdout);
+  expect(providers.zai).toMatchObject({
+    tokensToday: 10,
+    tokensWeek: 16,
+    week: { countedFrom: yesterday + "T21:00:00.000Z" },
+  });
+  expect(providers.gap).toMatchObject({
+    tokensWeek: 110,
+    week: { countedFrom: yesterday + "T00:00:00.000Z" },
   });
 });

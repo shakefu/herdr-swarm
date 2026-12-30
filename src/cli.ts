@@ -50,7 +50,7 @@ usage:
   herdr-swarm spawn <agent> [--resume ID] [--additional-directory DIR] [--template NAME] [--task TEXT] [--cwd DIR] [--permissions MODE] [--space ID] [--tab ID] [--on MACHINE] [--name NAME] [--model VALUE] [--effort VALUE] [--shepherd [--gsd [--golden [--triage SPEC]]]]
   herdr-swarm spawn [<agent>] --level LEVEL [--avoid MODEL,... [--strict]] [--fast] [--resellers] ...   (the model picked by level: frontier|strong|standard|cheap|weak)
   herdr-swarm models [--level LEVEL [--count N] [--avoid MODEL,... [--strict]] [--fast]] [--agent NAME] [--resellers] [--json]   (what can be run here by level, or picks at one)
-  herdr-swarm usage [--json]                                        (tokens used and quota left by provider, via CodexBar)
+  herdr-swarm usage [--json] [--30d]                                (tokens used and quota left by provider, via CodexBar)
   herdr-swarm ls [--json] [--all]
   herdr-swarm prompt|wait|read|cancel|kill|answer|keys|answer-menu|command <terminal> ... [--json]  (prompt --help)
   herdr-swarm config <terminal> [<id|model|effort> <value>] [--json]            (model, effort, mode of a bridge)
@@ -247,15 +247,19 @@ async function main(argv: string[]): Promise<number> {
     case "usage": {
       const { values } = parseArgs({
         args: rest,
-        options: { json: { type: "boolean" }, help: { type: "boolean", short: "h" } },
+        options: {
+          json: { type: "boolean" },
+          "30d": { type: "boolean" },
+          help: { type: "boolean", short: "h" },
+        },
       });
       if (values.help) {
         process.stdout.write(
-          "herdr-swarm usage [--json]\nTokens today and over 30 days, with quota left for each enabled CodexBar provider.\n",
+          "herdr-swarm usage [--json] [--30d]\nTokens today and since the weekly reset (otherwise the last 7 days), with quota left per provider.\n--30d adds the last 30 days.\n",
         );
         return 0;
       }
-      return runUsage(values.json === true);
+      return runUsage(values.json === true, values["30d"] === true);
     }
     case "models": {
       const { values } = parseArgs({

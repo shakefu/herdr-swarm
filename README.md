@@ -666,17 +666,25 @@ else 1. `costBasis` names the source: `measured`, `model-dearest` or
 not a cost estimate. `costGuessed` stays true whenever `cost` is null,
 for both fallbacks.
 
-### `herdr-swarm usage [--json]`
+### `herdr-swarm usage [--json] [--30d]`
 
-Shows tokens used today and in the last 30 days, plus the quota left in
-each window, for the providers enabled in [CodexBar](https://github.com/steipete/CodexBar).
+Shows tokens used today and this week, plus quota left for each provider
+enabled in [CodexBar](https://github.com/steipete/CodexBar). Add `--30d`
+to include the last 30 days as well.
+
 This command alone needs `codexbar` on PATH. In the Mac app, choose
 **Settings → Advanced → Install CLI**, then check `codexbar --version`.
 
 ```sh
 herdr-swarm usage
+herdr-swarm usage --30d
 herdr-swarm usage --json | jq '.providers.claude'
 ```
+
+WEEK starts at the last weekly quota reset. A `~` means the total includes
+the entire hour or day containing the reset, so it may include earlier
+tokens. When no single weekly reset is available, `(7d)` marks the rolling
+total for today and the six preceding local dates.
 
 Token counts include cache activity where reported. They come from
 CodexBar's cost history or a provider's daily token chart. Quota windows
@@ -684,9 +692,12 @@ can cover different periods and accounts. A dash or JSON `null` means
 the count is unavailable. Zero means a measured zero.
 
 `--json` gives the local `date` and a `providers` object keyed by provider ID.
-Each row has `tokensToday`, `tokens30d`, `tokenSource`, `remaining` (percentages
+Each row has `tokensToday`, `tokensWeek`, `tokenSource`, `remaining` (percentages
 left as numbers or balances as strings) and, when known, `resetsAt` keyed
-by the same window names. A failed fetch leaves available rows in place,
+by the same window names. For a weekly total, `week.basis` is `reset` or
+`rolling`, `week.start` gives the start time and `week.countedFrom` gives
+the earlier time actually counted when marked `~`. Only `--30d` adds
+`tokens30d`. A failed fetch leaves available rows in place,
 adds `incomplete` to the report, warns on stderr and exits 1.
 
 ### `herdr-swarm ls [--json] [--all]`
