@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { writeFileSync } from "node:fs";
+import { chmodSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
 
@@ -20,15 +20,16 @@ function run(...args: string[]) {
   });
 }
 
-function fake(usage: unknown[], cost: unknown[], status = 0) {
+function fake(usage: unknown, cost: unknown, status = 0, costStatus = 0) {
   writeFileSync(
     path.join(box.work, "codexbar"),
     `#!/usr/bin/env node
-const [cmd, flag] = process.argv.slice(2);
-if (flag !== "--json-only" || !["usage", "cost"].includes(cmd)) process.exit(2);
+const [cmd, ...args] = process.argv.slice(2);
+const expected = cmd === "cost" ? ["--days", "30", "--json-only"] : ["--json-only"];
+if (JSON.stringify(args) !== JSON.stringify(expected)) process.exit(2);
 console.error("private diagnostic");
 console.log(JSON.stringify(cmd === "usage" ? ${JSON.stringify(usage)} : ${JSON.stringify(cost)}));
-if (cmd === "usage") process.exitCode = ${status};
+process.exitCode = cmd === "usage" ? ${status} : ${costStatus};
 `,
     { mode: 0o755 },
   );
@@ -231,6 +232,7 @@ it("uses the provider reset, marks a partial first day, and rolls seven days for
       provider,
       daily: provider === "sparse" ? daily.slice(0, 2) : daily,
       historyCoverageIsEstablished: true,
+      historyDays: 30,
       last30DaysTokens: 999,
     })),
   );
@@ -257,11 +259,11 @@ it("uses the provider reset, marks a partial first day, and rolls seven days for
   expect(run().stdout).toMatch(/claude +1 +~6 /);
 });
 
-it("refines a mid-day reset with hourly data only if every needed hour is present", () => {
+it.each([true, false])("refines a reset with complete hourly data (padded: %s)", (padded) => {
   box.env.TZ = "UTC";
   const today = new Date().toISOString().slice(0, 10);
   const yesterday = new Date(Date.parse(today) - 86400000).toISOString().slice(0, 10);
-  const start = Date.parse(yesterday + "T21:30:00Z");
+  const start = Date.parse(yesterday + "T01:30:00Z");
   const resetsAt = new Date(start + 7 * 86400000).toISOString();
   const daily = {
     title: "Daily tokens",
@@ -271,8 +273,8 @@ it("refines a mid-day reset with hourly data only if every needed hour is presen
       { label: yesterday, value: 100 },
     ],
   };
-  const points = [20, 21, 22, 23].map((hour) => ({
-    label: yesterday + " " + hour + ":00",
+  const points = Array.from({ length: 23 }, (_, i) => i + 1).map((hour) => ({
+    label: yesterday + " " + (padded ? String(hour).padStart(2, "0") : hour) + ":00",
     value: 2,
   }));
   fake(
@@ -298,11 +300,201 @@ it("refines a mid-day reset with hourly data only if every needed hour is presen
   const { providers } = JSON.parse(run("--json").stdout);
   expect(providers.zai).toMatchObject({
     tokensToday: 10,
-    tokensWeek: 16,
-    week: { countedFrom: yesterday + "T21:00:00.000Z" },
+    tokensWeek: 56,
+    week: { countedFrom: yesterday + "T01:00:00.000Z" },
   });
   expect(providers.gap).toMatchObject({
     tokensWeek: 110,
     week: { countedFrom: yesterday + "T00:00:00.000Z" },
+  });
+});
+
+function dated(ago: number) {
+  const d = new Date();
+  d.setDate(d.getDate() - ago);
+  return d.toLocaleDateString("sv-SE");
+}
+
+it("bounds sparse zeros by historyDays and accepts fully scanned idle history", () => {
+  fake(
+    [],
+    [
+      {
+        provider: "short",
+        daily: [{ date: dated(1), totalTokens: 4 }],
+        historyDays: 2,
+        historyCoverageIsEstablished: true,
+      },
+      {
+        provider: "idle",
+        daily: [],
+        sessionTokens: 0,
+        last30DaysTokens: 0,
+        historyDays: 30,
+        historyCoverageIsEstablished: true,
+      },
+      { provider: "unknown", daily: [], historyDays: 30, historyCoverageIsEstablished: true },
+      { provider: "partial", daily: [], historyCoverageIsEstablished: false },
+    ],
+  );
+  const result = run("--json", "--30d");
+  expect(result.status).toBe(1);
+  const report = JSON.parse(result.stdout);
+  expect(report.providers.short).toMatchObject({
+    tokensToday: 0,
+    tokensWeek: null,
+    tokens30d: null,
+  });
+  expect(report.providers.idle).toMatchObject({ tokensToday: 0, tokensWeek: 0, tokens30d: 0 });
+  expect(report.providers.unknown.tokensWeek).toBeNull();
+  expect(report.providers.partial.partial).toBe(true);
+  expect(report.incomplete).toContain("partial");
+});
+
+it("falls back to the daily chart when cost aggregates cannot cover WEEK", () => {
+  const points = Array.from({ length: 7 }, (_, i) => ({ label: dated(i), value: 2 }));
+  fake(
+    [
+      {
+        provider: "codex",
+        usage: { details: [{ chart: { title: "Daily tokens", unit: "tokens", points } }] },
+      },
+    ],
+    [{ provider: "codex", sessionTokens: 3, last30DaysTokens: 99 }],
+  );
+  expect(JSON.parse(run("--json").stdout).providers.codex).toMatchObject({
+    tokensToday: 3,
+    tokensWeek: 14,
+    tokenSource: "provider",
+  });
+});
+
+it("keeps dated buckets separate from session totals across a date boundary", () => {
+  fake(
+    [],
+    [
+      {
+        provider: "codex",
+        sessionTokens: 900,
+        updatedAt: dated(1) + "T12:00:00",
+        daily: [{ date: dated(0), totalTokens: 5 }],
+        historyDays: 30,
+        historyCoverageIsEstablished: true,
+      },
+    ],
+  );
+  expect(JSON.parse(run("--json").stdout).providers.codex.tokensToday).toBe(5);
+  fake([], [{ provider: "codex", sessionTokens: 900, updatedAt: dated(1) + "T12:00:00" }]);
+  expect(JSON.parse(run("--json").stdout).providers.codex.tokensToday).toBeNull();
+});
+
+it.each(["", false, 0])("marks non-null error %s as partial", (error) => {
+  fake([{ provider: "codex", error }], []);
+  const result = run("--json");
+  expect(result.status).toBe(1);
+  expect(JSON.parse(result.stdout)).toMatchObject({
+    providers: { codex: { partial: true } },
+    incomplete: ["codex"],
+  });
+});
+
+it("keeps OpenRouter balance without duplicating its generic percentage", () => {
+  fake(
+    [
+      {
+        provider: "openrouter",
+        usage: {
+          primary: { usedPercent: 1 },
+          details: [{ title: "Credits", rows: [{ label: "Remaining", value: "$2" }] }],
+        },
+      },
+    ],
+    [],
+  );
+  expect(JSON.parse(run("--json").stdout).providers.openrouter.remaining).toEqual({
+    balance: "$2",
+  });
+});
+
+it.each([{}, "malformed", [{ provider: 7 }]])(
+  "preserves quota rows on invalid cost JSON %j",
+  (cost) => {
+    fake([{ provider: "codex", usage: { primary: { usedPercent: 10 } } }], cost);
+    const result = run("--json");
+    expect(result.status).toBe(1);
+    expect(JSON.parse(result.stdout)).toMatchObject({
+      providers: { codex: { remaining: { primary: 90 } } },
+      incomplete: ["cost"],
+    });
+  },
+);
+
+it("preserves valid sibling rows and quota rows on failed cost", () => {
+  fake([{ provider: "codex" }, { provider: 7 }], [{ provider: "codex", sessionTokens: 4 }], 0, 1);
+  const result = run("--json");
+  expect(result.status).toBe(1);
+  expect(JSON.parse(result.stdout)).toMatchObject({
+    providers: { codex: { tokensToday: 4 } },
+    incomplete: ["usage", "cost"],
+  });
+});
+
+it("explains empty results and non-executable CLI without raw diagnostics", () => {
+  fake([], []);
+  expect(run().stderr).toContain("No CodexBar results");
+  expect(run().status).toBe(1);
+  writeFileSync(path.join(box.work, "codexbar"), "private diagnostic", { mode: 0o644 });
+  // chmod is needed because writeFileSync preserves an existing file's mode.
+  chmodSync(path.join(box.work, "codexbar"), 0o644);
+  const result = run();
+  expect(result.status).toBe(1);
+  expect(result.stderr).toContain("not executable");
+  expect(result.stderr).not.toContain("private diagnostic");
+});
+
+it("marks malformed JSON incomplete while preserving the other command's rows", () => {
+  fake([{ provider: "codex" }], []);
+  const shim = path.join(box.work, "codexbar");
+  writeFileSync(
+    shim,
+    readFileSync(shim, "utf8").replace(
+      'console.log(JSON.stringify(cmd === "usage" ?',
+      'if (cmd === "cost") { console.log("{"); process.exit(0); }\nconsole.log(JSON.stringify(cmd === "usage" ?',
+    ),
+  );
+  const result = run("--json");
+  expect(result.status).toBe(1);
+  expect(JSON.parse(result.stdout)).toMatchObject({
+    providers: { codex: {} },
+    incomplete: ["cost"],
+  });
+});
+
+it("counts today after a spring-forward transition at midnight", () => {
+  box.env.TZ = "America/Santiago";
+  const clock = `const RealDate = Date;
+globalThis.Date = class extends RealDate {
+  constructor(...args) { super(...(args.length ? args : ["2026-09-07T03:30:00Z"])); }
+};`;
+  box.env.NODE_OPTIONS = "--import=data:text/javascript," + encodeURIComponent(clock);
+  fake(
+    [],
+    [
+      {
+        provider: "codex",
+        daily: [
+          { date: "2026-09-06", totalTokens: 2 },
+          { date: "2026-09-07", totalTokens: 3 },
+        ],
+        historyDays: 30,
+        historyCoverageIsEstablished: true,
+      },
+    ],
+  );
+  const result = run("--json");
+  expect(result.status).toBe(0);
+  expect(JSON.parse(result.stdout).providers.codex).toMatchObject({
+    tokensToday: 3,
+    tokensWeek: 5,
   });
 });

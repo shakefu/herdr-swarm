@@ -1903,14 +1903,23 @@ opus`), and nothing can change it from outside afterwards; A2A exposes
 ## Provider usage
 
 `herdr-swarm usage` runs `codexbar usage --json-only` and
-`codexbar cost --json-only` concurrently on this machine. It joins their
+`codexbar cost --days 30 --json-only` concurrently on this machine. It joins their
 results by provider ID, keeping providers seen on either side. The report
 is independent of agent selection and never changes the limit marks.
 
-The default cost period supplies today's `sessionTokens`, daily history
-and the optional `--30d` total. Cost history with established coverage
-can omit inactive dates. Provider token charts need a point for each date
-in the requested period.
+The explicit 30-day cost period overrides the app's saved period. Established
+coverage can omit inactive dates only within `historyDays`; an empty daily
+scan also needs an explicit zero aggregate. Fall back to a provider's daily
+chart when cost history cannot cover WEEK. Provider charts need a point
+for every requested date. `tokenSource` identifies the WEEK source when
+available, otherwise the available token source.
+
+Capture the report date before fetching. Keep `sessionTokens` separate
+from dated buckets; use it for TODAY only when `updatedAt` falls on the
+report's local date (assume the report date when absent). Dated buckets
+take precedence. CodexBar's configured cost bucket timezone is not exposed
+in these rows, so daily dates remain as supplied and can differ from the
+local calendar. Calendar sums never insert session totals.
 
 WEEK starts seven days before the next valid weekly reset. A provider-wide
 week takes precedence over model windows. Without a single usable reset,
