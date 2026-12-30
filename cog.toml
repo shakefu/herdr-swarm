@@ -1,2 +1,3 @@
-tag_prefix = "v"
 ignore_merge_commits = true
+pre_bump_hooks = ['node -e "const fs = require(\"node:fs\"); const p = JSON.parse(fs.readFileSync(\"package.json\", \"utf8\")); p.version = process.argv[1]; fs.writeFileSync(\"package.json\", JSON.stringify(p, null, 2) + \"\\n\");" {{version}} && git add package.json']
+tag_prefix = "v"
