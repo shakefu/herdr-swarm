@@ -506,7 +506,7 @@ function takeEvents(turn) {
       : null;
     const body = [
       ...(next ? [next] : []),
-      ...(e.type === "done" && e.reply ? [e.reply.replace(/<\/(event|swarm-events)/g, "&lt;/$1").replace(/<next\b/g, "&lt;next")] : []),
+      ...((e.type === "done" || e.type === "idle") && e.reply ? [e.reply.replace(/<\/(event|swarm-events)/g, "&lt;/$1").replace(/<next\b/g, "&lt;next")] : []),
       ...(e.permissions ?? []).flatMap((p) => [
             `<permission requestId="${esc(p.requestId)}" title="${esc(p.title)}">`,
             ...p.options.map((o) => `<option id="${esc(o.optionId)}" kind="${esc(o.kind)}">${esc(o.name)}</option>`),

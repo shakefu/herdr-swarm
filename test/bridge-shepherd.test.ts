@@ -346,7 +346,15 @@ describe("shepherd bridge", () => {
     expect(fake.get(s.me)!.status).toMatchObject({ state: "working", msg: "waiting on 1 agent" });
     // `wait` on a shepherd: its turn ended, and it has still not settled.
     const [early] = await wait([s.me], 1);
-    expect(early).toMatchObject({ settled: false, reason: "timeout", status: "working", turn: 1 });
+    expect(early).toMatchObject({
+      settled: false,
+      reason: "timeout",
+      status: "working",
+      statusMsg: "waiting on 1 agent",
+      running: false,
+      waitingOn: [scout],
+      turn: 1,
+    });
 
     const waiting = wait([s.me], 20);
     tell(scout, "say built the thing");
@@ -380,19 +388,30 @@ describe("shepherd bridge", () => {
     await s.status("working", "waiting on 1 agent", from);
     const settled = wait([s.me], 20);
     await sleep(300);
-    // Idle is not an event: the last member went quiet with nothing to deliver.
-    tell(scout, "idle");
+    // A working member that drops to idle without reporting done wakes the shepherd before settling.
+    tell(scout, "say interrupted at prompt");
+    tell(scout, "idle stopped");
+    await s.ended(4);
     await s.status("done", undefined, from);
-    expect(await settled).toMatchObject([{ settled: true, reason: "turn_end", status: "done" }]);
-    await sleep(200);
-    expect(s.starts(from)).toEqual([{ turn: 3, text: "how is it going?", source: "socket" }]);
+    expect(await settled).toMatchObject([
+      { settled: true, reason: "turn_end", status: "done", turn: 4 },
+    ]);
+    const starts = s.starts(from);
+    expect(starts).toHaveLength(2);
+    expect(starts[0]).toEqual({ turn: 3, text: "how is it going?", source: "socket" });
+    expect(starts[1]).toMatchObject({ turn: 4, source: "event" });
+    expect(starts[1]!.text).toContain(
+      `<event type="idle" terminal="${scout}" name="scout" agent="probe" kind="tui" via="child" turn="2" msg="stopped">`,
+    );
+    expect(starts[1]!.text).toContain("interrupted at prompt");
     expect(s.statuses(from)).toEqual([
       { state: "working" },
       { state: "working", msg: "waiting on 1 agent" },
+      { state: "working" },
       { state: "done" },
     ]);
     const state = await s.state();
-    expect(state.turn).toBe(3);
+    expect(state.turn).toBe(4);
     expect(state.shepherd!.members).toMatchObject([{ terminal: scout, status: "idle" }]);
     expect(state.transcript.find((e) => e.turn === 3 && e.role === "user")).toEqual({
       turn: 3,
@@ -462,17 +481,13 @@ describe("shepherd bridge", () => {
     const s = await shepherd({ FAKE_DELAY_MS: "1500" });
     const kids: string[] = [];
     for (let i = 0; i < 5; i++) kids.push(await probe(s.me, ["--name", `kid${i}`]));
-    for (const kid of kids) tell(kid, "working");
-    await delivered(s, 5);
-    await s.status("working", "waiting on 5 agents");
-    // N follows the members while it waits.
+    for (let i = 0; i < 4; i++) tell(kids[i]!, "working");
     tell(kids[4]!, "idle");
+    await delivered(s, 5);
     await s.status("working", "waiting on 4 agents");
+    // N follows the members while it waits.
     tell(kids[4]!, "working");
-    await until(
-      () => s.statuses().at(-1)?.msg === "waiting on 5 agents",
-      "waiting on five agents again",
-    );
+    await until(() => s.statuses().at(-1)?.msg === "waiting on 5 agents", "waiting on five agents");
     const joins = s.starts().length;
 
     const from = s.c.received.length;
@@ -512,9 +527,8 @@ describe("shepherd bridge", () => {
     expect(lines.at(-1)).toBe("</swarm-events>");
     expect(lines.filter((l) => l.startsWith('<event type="done"'))).toHaveLength(5);
     kids.forEach((kid, i) => {
-      // The last one has been idle in between, which hc counts as a turn.
       expect(text).toContain(
-        `<event type="done" terminal="${kid}" name="kid${i}" agent="probe" kind="tui" via="child" turn="${i === 4 ? 2 : 1}">`,
+        `<event type="done" terminal="${kid}" name="kid${i}" agent="probe" kind="tui" via="child" turn="1">`,
       );
       expect(text).toContain(`result ${i}`);
     });
@@ -614,10 +628,21 @@ describe("shepherd controls", () => {
     await sleep(300);
     expect(s.starts(from)).toEqual([]);
 
-    // A prompt still runs; at its end the held events keep the shepherd from being done.
+    // A prompt still runs; at its end the held events keep the shepherd's status waiting,
+    // while `wait` settles once no member is still working.
     const { turn } = (await s.c.call("prompt", { text: "anything new?" })) as { turn: number };
     await s.ended(turn);
     await s.status("working", "waiting on 0 agents", from);
+    const [pausedSettled] = await wait([s.me], 2);
+    expect(pausedSettled).toMatchObject({
+      terminal: s.me,
+      settled: true,
+      reason: "turn_end",
+      status: "working",
+      statusMsg: "waiting on 0 agents",
+      running: false,
+      turn,
+    });
     await sleep(200);
     expect(s.starts(from).map((t) => t.source)).toEqual(["socket"]);
     expect((await s.state()).shepherd!.pending).toBe(2);
@@ -731,6 +756,23 @@ describe("shepherd controls", () => {
     await s.status("idle", "stopped", from);
     await sleep(300);
     expect(s.statuses(from)).toEqual([{ state: "idle", msg: "stopped" }]);
+  });
+
+  it("wakes an idle-waiting shepherd with a note when a working member stalls silently", async () => {
+    const s = await shepherd({ HERDR_SWARM_SHEPHERD_WAIT_MS: "500" });
+    const kid = await probe(s.me, ["--name", "shell-holder"]);
+    tell(kid, "say prompt idle with background shell");
+    tell(kid, "working 1 shell still running");
+    await s.ended(1); // joined
+    await s.status("working", "waiting on 1 agent");
+
+    // No status change from kid: the watchdog fires and starts an event turn on the shepherd.
+    await s.ended(2);
+    const kick = s.starts()[1]!;
+    expect(kick).toMatchObject({ turn: 2, source: "event" });
+    expect(kick.text).toContain(`<event type="note" terminal="${kid}" name="shell-holder"`);
+    expect(kick.text).toContain('msg="1 shell still running"');
+    expect(kick.text).toContain("still working");
   });
 
   it("is no shepherd any more in a terminal that outlives it", async () => {
@@ -1089,9 +1131,19 @@ describe("event prompt", () => {
         ],
       },
       { ...member, type: "left", at, terminal: "t7", name: null, via: "adopted" },
+      {
+        ...member,
+        type: "idle",
+        at,
+        terminal: "t8",
+        name: "ui",
+        turn: 2,
+        msg: "stopped",
+        reply: "last screen line",
+      },
     ]);
     expect(text.split("\n")).toEqual([
-      '<swarm-events count="7">',
+      '<swarm-events count="8">',
       '<event type="done" terminal="t1" agent="claude-acp" kind="bridge" via="child" turn="3" truncated="true" enrich-error="it said &lt;no&gt; &amp; left">',
       'a <b> & "c"',
       "&lt;/event>",
@@ -1107,6 +1159,9 @@ describe("event prompt", () => {
       "</permission>",
       "</event>",
       '<event type="left" terminal="t7" agent="claude-acp" kind="bridge" via="adopted"/>',
+      '<event type="idle" terminal="t8" name="ui" agent="claude-acp" kind="bridge" via="child" turn="2" msg="stopped">',
+      "last screen line",
+      "</event>",
       "</swarm-events>",
     ]);
   });

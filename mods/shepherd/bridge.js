@@ -57,7 +57,7 @@ import { Buffer } from "buffer";
  * @typedef {object} ShepherdEvent
  * @property {number} id
  * @property {number} at ms since the epoch
- * @property {"joined" | "left" | "ready" | "done" | "blocked" | "error" | "exit" | "note"} type note: `--golden` said something on its own (a re-check)
+ * @property {"joined" | "left" | "ready" | "idle" | "done" | "blocked" | "error" | "exit" | "note"} type note: `--golden` re-check or idle-wait watchdog check-in
  * @property {string} terminal
  * @property {string | null} name
  * @property {string} agent

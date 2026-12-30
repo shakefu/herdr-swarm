@@ -267,9 +267,10 @@ snapshot instead.
 
 Mirrors the OSC 7501 report: `state` in `idle|working|blocked|done|error`.
 
-### `queue {queued}`
+### `queue {queued, from?}`
 
-Sent whenever the number of waiting turns changes.
+Sent whenever the number of waiting turns changes. When a newly queued
+prompt carries hc's `<hc from="...">` wrapper, `from` names that sender.
 
 ### `turn.start {turn, text, source}` / `turn.end {turn, stopReason}`
 
@@ -462,15 +463,15 @@ Member = {
 Event = {
   id: number,                       // counts up from 1 per bridge
   at: number,                       // ms since the epoch
-  type: "joined"|"left"|"ready"|"done"|"blocked"|"error"|"exit"|"note",
+  type: "joined"|"left"|"ready"|"idle"|"done"|"blocked"|"error"|"exit"|"note",
   terminal, name, agent, kind, via, // the member, as in Member
   batch: number|null,               // the shepherd turn that delivered it;
                                     // null while buffered
   dropped?: true,                   // cleared by shepherd.stop, never delivered
-  msg?: string,                     // done, blocked, error: the status msg
-  turn?: number,                    // done: the member's turn
-  reply?: string,                   // done: see below
-  truncated?: true,                 // done: reply was cut to its last 4000 characters
+  msg?: string,                     // idle, done, blocked, error, note: the status msg
+  turn?: number,                    // idle, done, note: the member's turn
+  reply?: string,                   // idle, done: see below
+  truncated?: true,                 // idle, done: reply was cut to its last 4000 characters
   blocked?: "permission"|"question"|"auth",   // blocked: the OSC 7501 kind
   permissions?: { requestId: string, title: string,
                   options: { optionId: string, name: string, kind: string }[] }[],
@@ -480,6 +481,8 @@ Event = {
   reason?: string,                  // exit: hc's reason ("exited", "killed", ...)
                                     //       or "removed"
                                     // joined with task: why hc did not send
+                                    // idle: "status cleared" when cleared back to a live shell
+                                    // note: why the bridge or golden mode spoke
   exitCode?: number|null,           // exit
   enrichError?: string,             // fetching reply or permissions failed
   next?: Next,                      // done, --gsd, a TUI member of this machine
@@ -518,9 +521,11 @@ Next = {
 
 `reply` is the agent text of the member's last turn for a bridge and the
 tail of the screen for a TUI member. A member whose status becomes
-`working` or `idle` changes `members` and produces no event, with one
-exception, `ready`. The shepherd's own terminal is never a member and
-never the subject of an event.
+`working` or `idle` changes `members` and produces no event, except
+`ready` (below) and `idle` when the member dropped from `working` to
+`idle` (or cleared its status back to a live shell) without `done`. The
+shepherd's own terminal is never a member and never the subject of an
+event.
 
 A member started from a template gets the template's body and its task as
 one first message, typed by hc once the program reports a status. A
@@ -550,15 +555,18 @@ and on its `next`; a menu it stopped on comes back as `action: "inbox"`,
 rule `golden-menu-stopped`. `docs/design.md` ("Golden mode") has the
 rest.
 
-A `note` event is golden mode speaking on its own: its re-check of a
-sibling hold (S2) found something other than the same hold. Its `reason`
-is `re-checked after a sibling hold`. When the re-check acted it has
-`handled` and `next`, and like any handled event it starts no turn.
-When it did not act (a gate, a cap, an inbox answer, a failed act) it
-has `next` and no `handled`, and it starts a turn as a `done` with that
-answer would; a re-check that failed has `nextError`. A cap in its
-`next` sets `held` as a `done`'s would. It goes out in order behind the
-member's other events.
+A `note` event is the bridge or golden mode speaking on its own. Golden
+mode's re-check of a sibling hold (S2) emits one when it found something
+other than the same hold, with `reason` `re-checked after a sibling hold`:
+when the re-check acted it has `handled` and `next` (and starts no turn);
+when it did not act it has `next` and no `handled` (and starts a turn as a
+`done` with that answer would); a re-check that failed has `nextError`; a
+cap in its `next` sets `held` as a `done`'s would. While an unpaused
+shepherd waits between turns on `working` members that emit no new events
+or status changes for `HERDR_SWARM_SHEPHERD_WAIT_MS` (default 5 minutes),
+the bridge also emits one `note` per working member without `handled`, so
+a stalled child or a TUI holding a background shell wakes the shepherd to
+inspect.
 
 ### Delivery
 
@@ -636,8 +644,8 @@ Rules:
   `next-error` (`nextError`), `handled`.
   On a `done` event `msg` is left out.
 - An event with no body is self-closing, with no space before `/>`. The
-  body of `done` is the reply, on its own lines; an empty reply gives a
-  self-closing element. An event with `next` (a `done`, or under
+  body of `done` and `idle` is the reply, on its own lines; an empty reply
+  gives a self-closing element. An event with `next` (a `done`, or under
   `--golden` a `blocked`) starts its body with one
   self-closing `<next>` line, before the reply: `action`, `rule`, `reason`,
   `command`, `clear`, `input`, `reply` and `golden-error` (`goldenError`)
@@ -754,8 +762,9 @@ ends the same way while the events of the interrupted members are held.
 Every other row applies to a shepherd unchanged.
 
 A client that waits for a shepherd to finish cannot go by `turn.end`
-alone: the shepherd has settled when no turn is running or queued and its
-status is not `working`.
+alone: the shepherd has settled when no turn is running or queued and
+either its status is not `working` or delivery is paused with no working
+members.
 
 ## Errors
 

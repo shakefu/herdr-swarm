@@ -192,6 +192,13 @@ const STDERR_CAP = 64 * 1024;
 const AGENT_TURN_QUIET_MS = 30_000;
 /** Trailing chunks still buffered in the pipe after cancelling an agent turn are drained, not made a new turn. */
 const AGENT_TURN_DRAIN_MS = 500;
+/**
+ * How long an idle-waiting shepherd waits on `working` members with no new
+ * events or status changes before waking its agent with a check-in `note`.
+ */
+const SHEPHERD_WAIT_QUIET_MS = 300_000;
+const WATCHDOG_NOTE_REASON =
+  "still working with no new events; read its screen or transcript to check whether it stalled";
 /** The ACP statuses of a tool call still at work; one with no status is pending. */
 const OPEN_TOOL_STATUS = new Set(["pending", "in_progress"]);
 
@@ -259,6 +266,14 @@ export class Bridge {
   /** Suppresses trailing pipe updates right after an agent-owned turn is cancelled. */
   private agentTurnDraining = false;
   private agentTurnDrainTimer: NodeJS.Timeout | null = null;
+  /** Wakes an idle-waiting shepherd when `working` members stay silent for `shepherdWaitMs`. */
+  private shepherdWaitTimer: NodeJS.Timeout | null = null;
+  private readonly shepherdWaitMs = (() => {
+    const raw = process.env.HERDR_SWARM_SHEPHERD_WAIT_MS;
+    if (raw === undefined || raw === "") return SHEPHERD_WAIT_QUIET_MS;
+    const ms = Number(raw);
+    return Number.isFinite(ms) && ms >= 0 ? ms : SHEPHERD_WAIT_QUIET_MS;
+  })();
   /** stdin is a terminal in raw mode: the bridge echoes input itself, and gives the mode back at exit. */
   private rawInput = false;
 
@@ -882,18 +897,19 @@ export class Bridge {
     const blocks: ContentBlock[] = [{ type: "text", text }];
     for (const img of images ?? [])
       blocks.push({ type: "image", mimeType: img.mimeType, data: img.data });
+    const from = /^<hc\b[^>]*\bfrom="([^"\s]+)"/.exec(text)?.[1];
     this.queue.push({ turn, text, blocks, source });
-    this.setQueued();
+    this.setQueued(from);
     this.pump();
     return turn;
   }
 
   /** Keep `state.queued` current and tell clients when it changes. */
-  private setQueued(): void {
+  private setQueued(from?: string): void {
     const queued = this.queue.length;
     if (this.store.state.queued === queued) return;
     this.store.state.queued = queued;
-    this.server.broadcast("queue", { queued });
+    this.server.broadcast("queue", from ? { queued, from } : { queued });
   }
 
   private pump(): void {
@@ -954,6 +970,7 @@ export class Bridge {
     this.store.state.running = true;
     this.store.state.error = null;
     this.waiting = false;
+    this.clearShepherdWatchdog();
     this.stopped = false;
     this.store.addUserTurn(turn.turn, turn.text, turn.source);
     if (turn.source === "agent") this.line(AGENT_TURN_LINE, STYLE.dim);
@@ -1119,10 +1136,10 @@ export class Bridge {
     return this.buffer.some((event) => !event.handled);
   }
 
-  /** An event goes into the buffer, never the turn queue; a flush takes the whole buffer. */
-  private onSwarmEvent(event: SwarmEvent): void {
+  /** Push one event into the shepherd buffer and broadcast it, without flushing yet. */
+  private bufferSwarmEvent(event: SwarmEvent): boolean {
     const shepherd = this.store.state.shepherd;
-    if (!shepherd || this.closing) return;
+    if (!shepherd || this.closing) return false;
     const { type, at, terminal, name, agent, kind, via, ...details } = event;
     const entry: ShepherdEvent = {
       id: this.nextEventId++,
@@ -1143,6 +1160,13 @@ export class Bridge {
     }
     shepherd.pending = this.buffer.length;
     this.server.broadcast("shepherd.event", { event: entry });
+    return true;
+  }
+
+  /** An event goes into the buffer, never the turn queue; a flush takes the whole buffer. */
+  private onSwarmEvent(event: SwarmEvent): void {
+    if (!this.bufferSwarmEvent(event)) return;
+    if (this.waiting) this.armShepherdWatchdog();
     this.pump();
     this.queueRecheck();
   }
@@ -1152,6 +1176,7 @@ export class Bridge {
     if (!shepherd || this.closing) return;
     shepherd.members = members;
     this.server.broadcast("shepherd.members", { members });
+    if (this.waiting) this.armShepherdWatchdog();
     this.queueRecheck();
   }
 
@@ -1196,6 +1221,7 @@ export class Bridge {
     else {
       this.waiting = true;
       this.report(this.waitingStatus());
+      this.armShepherdWatchdog();
     }
   }
 
@@ -1218,6 +1244,7 @@ export class Bridge {
     if (!this.waiting || this.running || this.closing || this.queue.length > 0) return;
     if (this.quiet()) {
       this.waiting = false;
+      this.clearShepherdWatchdog();
       this.report(this.endReport ?? { state: "done" });
       return;
     }
@@ -1225,6 +1252,71 @@ export class Bridge {
     if (this.watcher?.settling()) return;
     const status = this.waitingStatus();
     if (status.msg !== this.store.state.status.msg) this.report(status);
+    this.armShepherdWatchdog();
+  }
+
+  private clearShepherdWatchdog(): void {
+    if (!this.shepherdWaitTimer) return;
+    clearTimeout(this.shepherdWaitTimer);
+    this.shepherdWaitTimer = null;
+  }
+
+  private armShepherdWatchdog(): void {
+    this.clearShepherdWatchdog();
+    const shepherd = this.store.state.shepherd;
+    if (
+      this.shepherdWaitMs <= 0 ||
+      !this.waiting ||
+      this.running ||
+      this.closing ||
+      !shepherd ||
+      shepherd.paused ||
+      (this.watcher?.working() ?? 0) === 0
+    ) {
+      return;
+    }
+    this.shepherdWaitTimer = setTimeout(() => this.shepherdWatchdogDue(), this.shepherdWaitMs);
+  }
+
+  /**
+   * Working members have emitted no new status or event for `shepherdWaitMs`
+   * while the shepherd sits between turns: wake it once with a check-in `note`
+   * per working member so a TUI holding a background shell or a stuck child
+   * cannot stall the shepherd (or anyone waiting on it) indefinitely.
+   */
+  private shepherdWatchdogDue(): void {
+    this.shepherdWaitTimer = null;
+    const shepherd = this.store.state.shepherd;
+    if (
+      !this.waiting ||
+      this.running ||
+      this.closing ||
+      this.queue.length > 0 ||
+      !shepherd ||
+      shepherd.paused ||
+      this.watcher?.settling()
+    ) {
+      return;
+    }
+    const working = (this.watcher?.members() ?? []).filter((m) => m.status === "working");
+    if (working.length === 0) return;
+    const at = Date.now();
+    for (const m of working) {
+      this.bufferSwarmEvent({
+        type: "note",
+        at,
+        terminal: m.terminal,
+        name: m.name,
+        agent: m.agent,
+        kind: m.kind,
+        via: m.via,
+        ...(m.turn > 0 ? { turn: m.turn } : {}),
+        ...(m.msg ? { msg: m.msg } : {}),
+        reason: WATCHDOG_NOTE_REASON,
+      });
+    }
+    this.pump();
+    this.queueRecheck();
   }
 
   /** Hold or restart the delivery of events; resuming lets the buffer flush. */
@@ -1233,7 +1325,11 @@ export class Bridge {
     if (!shepherd || shepherd.paused === paused) return;
     shepherd.paused = paused;
     this.server.broadcast("shepherd.paused", { paused });
-    if (!paused) this.pump();
+    if (paused) this.clearShepherdWatchdog();
+    else {
+      this.pump();
+      if (this.waiting && !this.running) this.armShepherdWatchdog();
+    }
   }
 
   /**
@@ -1251,6 +1347,7 @@ export class Bridge {
         /* an agent that cannot be told must not keep the members from being stopped */
       }
       this.waiting = false;
+      this.clearShepherdWatchdog();
       this.endReport = null;
       for (const event of this.buffer) event.dropped = true;
       this.buffer = [];
@@ -1291,6 +1388,7 @@ export class Bridge {
   /** Every exit path starts here: no more turns or events, and the cleanup that must fit the budget. */
   private beginClose(): void {
     this.closing = true;
+    this.clearShepherdWatchdog();
     this.closeDeadline = Date.now() + CLOSE_GRACE_MS;
     this.cleanup = this.leave();
   }

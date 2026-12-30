@@ -72,8 +72,10 @@ export function formatWait(result: WaitResult): string {
   if (result.reply) lines.push(result.reply);
   const tail = [
     result.reason,
-    result.status ? `status ${result.status}` : null,
-    result.settled ? null : "still running",
+    result.status
+      ? `status ${result.status}${result.statusMsg ? ` (${result.statusMsg})` : ""}`
+      : null,
+    result.settled ? null : result.running === false ? "idle waiting" : "still running",
   ]
     .filter(Boolean)
     .join(", ");
