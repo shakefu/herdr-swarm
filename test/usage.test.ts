@@ -384,6 +384,23 @@ it("keeps dated buckets separate from session totals across a date boundary", ()
     ],
   );
   expect(JSON.parse(run("--json").stdout).providers.codex.tokensToday).toBe(5);
+  fake(
+    [],
+    [
+      {
+        provider: "codex",
+        sessionTokens: 900,
+        updatedAt: dated(0) + "T12:00:00",
+        daily: [{ date: dated(0), totalTokens: 5 }],
+        historyDays: 30,
+        historyCoverageIsEstablished: true,
+      },
+    ],
+  );
+  expect(JSON.parse(run("--json").stdout).providers.codex).toMatchObject({
+    tokensToday: 5,
+    tokensWeek: 5,
+  });
   fake([], [{ provider: "codex", sessionTokens: 900, updatedAt: dated(1) + "T12:00:00" }]);
   expect(JSON.parse(run("--json").stdout).providers.codex.tokensToday).toBeNull();
 });
@@ -416,18 +433,15 @@ it("keeps OpenRouter balance without duplicating its generic percentage", () => 
   });
 });
 
-it.each([{}, "malformed", [{ provider: 7 }]])(
-  "preserves quota rows on invalid cost JSON %j",
-  (cost) => {
-    fake([{ provider: "codex", usage: { primary: { usedPercent: 10 } } }], cost);
-    const result = run("--json");
-    expect(result.status).toBe(1);
-    expect(JSON.parse(result.stdout)).toMatchObject({
-      providers: { codex: { remaining: { primary: 90 } } },
-      incomplete: ["cost"],
-    });
-  },
-);
+it.each([{}, [{ provider: 7 }]])("preserves quota rows on invalid cost JSON %j", (cost) => {
+  fake([{ provider: "codex", usage: { primary: { usedPercent: 10 } } }], cost);
+  const result = run("--json");
+  expect(result.status).toBe(1);
+  expect(JSON.parse(result.stdout)).toMatchObject({
+    providers: { codex: { remaining: { primary: 90 } } },
+    incomplete: ["cost"],
+  });
+});
 
 it("preserves valid sibling rows and quota rows on failed cost", () => {
   fake([{ provider: "codex" }, { provider: 7 }], [{ provider: "codex", sessionTokens: 4 }], 0, 1);
@@ -441,14 +455,16 @@ it("preserves valid sibling rows and quota rows on failed cost", () => {
 
 it("explains empty results and non-executable CLI without raw diagnostics", () => {
   fake([], []);
-  expect(run().stderr).toContain("No CodexBar results");
+  expect(run().stderr).toContain("No CodexBar results. Check enabled providers");
   expect(run().status).toBe(1);
   writeFileSync(path.join(box.work, "codexbar"), "private diagnostic", { mode: 0o644 });
   // chmod is needed because writeFileSync preserves an existing file's mode.
   chmodSync(path.join(box.work, "codexbar"), 0o644);
   const result = run();
   expect(result.status).toBe(1);
-  expect(result.stderr).toContain("not executable");
+  expect(result.stderr).toContain(
+    "usage: not executable; cost: not executable. Check enabled providers",
+  );
   expect(result.stderr).not.toContain("private diagnostic");
 });
 
@@ -496,5 +512,125 @@ globalThis.Date = class extends RealDate {
   expect(JSON.parse(result.stdout).providers.codex).toMatchObject({
     tokensToday: 3,
     tokensWeek: 5,
+  });
+});
+
+it("preserves clean quotas when the cost command fails empty", () => {
+  fake([{ provider: "codex", usage: { primary: { usedPercent: 10 } } }], [], 0, 1);
+  const result = run("--json");
+  expect(result.status).toBe(1);
+  expect(JSON.parse(result.stdout)).toMatchObject({
+    providers: { codex: { remaining: { primary: 90 } } },
+    incomplete: ["cost"],
+  });
+});
+
+it.each([
+  { historyCoverageIsEstablished: false },
+  { updatedAt: dated(1) + "T12:00:00" },
+  { updatedAt: "invalid" },
+  { updatedAt: "" },
+  { historyDays: 7 },
+])("rejects unqualified monthly aggregates %j", (fields) => {
+  fake([], [{ provider: "codex", last30DaysTokens: 99, ...fields }]);
+  expect(JSON.parse(run("--json", "--30d").stdout).providers.codex).toMatchObject({
+    tokensToday: null,
+    tokensWeek: null,
+    tokens30d: null,
+    tokenSource: null,
+  });
+});
+
+it("prefers established sparse zeros to session totals", () => {
+  fake(
+    [],
+    [
+      {
+        provider: "codex",
+        sessionTokens: 900,
+        daily: [{ date: dated(1), totalTokens: 5 }],
+        historyDays: 30,
+        historyCoverageIsEstablished: true,
+      },
+    ],
+  );
+  expect(JSON.parse(run("--json").stdout).providers.codex).toMatchObject({
+    tokensToday: 0,
+    tokensWeek: 5,
+  });
+});
+
+it.each([null, undefined])(
+  "does not infer sparse zeros from tokenless rows (%s)",
+  (totalTokens) => {
+    fake(
+      [],
+      [
+        {
+          provider: "codex",
+          daily: [{ date: dated(8), totalTokens }],
+          historyDays: 30,
+          historyCoverageIsEstablished: true,
+        },
+      ],
+    );
+    expect(JSON.parse(run("--json").stdout).providers.codex).toMatchObject({
+      tokensToday: null,
+      tokensWeek: null,
+      tokenSource: null,
+    });
+  },
+);
+
+it.each(["", "invalid"])("does not anchor sparse history to an invalid update %j", (updatedAt) => {
+  fake(
+    [],
+    [
+      {
+        provider: "codex",
+        updatedAt,
+        daily: [{ date: dated(8), totalTokens: 5 }],
+        historyDays: 30,
+        historyCoverageIsEstablished: true,
+      },
+    ],
+  );
+  expect(JSON.parse(run("--json").stdout).providers.codex).toMatchObject({
+    tokensToday: null,
+    tokensWeek: null,
+    tokenSource: null,
+  });
+});
+
+it("attributes only reported counts to their actual source", () => {
+  fake(
+    [
+      {
+        provider: "codex",
+        usage: {
+          details: [
+            {
+              chart: {
+                title: "Daily tokens",
+                unit: "tokens",
+                points: [{ label: dated(0), value: 2 }],
+              },
+            },
+          ],
+        },
+      },
+    ],
+    [{ provider: "codex", daily: [{ date: dated(8), totalTokens: 5 }] }],
+  );
+  expect(JSON.parse(run("--json").stdout).providers.codex).toMatchObject({
+    tokensToday: 2,
+    tokensWeek: null,
+    tokenSource: "provider",
+  });
+  fake([], [{ provider: "codex", last30DaysTokens: 99, source: "local" }]);
+  expect(JSON.parse(run("--json").stdout).providers.codex.tokenSource).toBeNull();
+  expect(JSON.parse(run("--json", "--30d").stdout).providers.codex).toMatchObject({
+    tokens30d: 99,
+    tokenSource: "local",
   });
 });

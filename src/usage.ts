@@ -153,15 +153,19 @@ function tokens(cost: Row | undefined, usage: Row | undefined, today: Date, mont
   }
   const costDaily = new Map(cost?.daily?.map((d) => [d.date, d.totalTokens]));
   const providerDaily = chart("Daily tokens");
-  const updated = cost?.updatedAt ? new Date(cost.updatedAt) : today;
+  const updated = cost?.updatedAt != null ? new Date(cost.updatedAt) : today;
   const validUpdated = Number.isFinite(updated.getTime());
   const anchor = validUpdated ? updated : today;
-  const coverageStart = cost?.historyDays ? localDate(daysAgo(anchor, cost.historyDays - 1)) : null;
+  const coverageStart =
+    validUpdated && cost?.historyDays != null
+      ? localDate(daysAgo(anchor, cost.historyDays - 1))
+      : null;
   // An empty scan needs explicit zero evidence; coverage alone is not a measurement.
   const sparse =
     cost?.historyCoverageIsEstablished === true &&
     coverageStart != null &&
-    (costDaily.size > 0 || (cost?.daily?.length === 0 && cost.last30DaysTokens === 0));
+    ((costDaily.size > 0 && [...costDaily.values()].every((v) => v != null)) ||
+      (cost?.daily?.length === 0 && cost.last30DaysTokens === 0));
   function costValue(date: string) {
     if (costDaily.has(date)) return costDaily.get(date);
     return sparse && date >= coverageStart! && date <= localDate(anchor) ? 0 : undefined;
@@ -169,12 +173,9 @@ function tokens(cost: Row | undefined, usage: Row | undefined, today: Date, mont
   // Session totals never replace dated buckets or enter calendar sums.
   const sessionToday =
     validUpdated && localDate(updated) === localDate(today) ? cost?.sessionTokens : undefined;
-  const tokensToday =
-    costDaily.get(localDate(today)) ??
-    sessionToday ??
-    costValue(localDate(today)) ??
-    providerDaily.get(localDate(today)) ??
-    null;
+  const localToday = costValue(localDate(today)) ?? sessionToday;
+  const providerToday = providerDaily.get(localDate(today));
+  const tokensToday = localToday ?? providerToday ?? null;
 
   function sum(from: Date, value: (date: string) => number | null | undefined, first?: number) {
     let total = 0;
@@ -200,16 +201,31 @@ function tokens(cost: Row | undefined, usage: Row | undefined, today: Date, mont
   const providerWeek =
     localWeek == null ? sum(day, (date) => providerDaily.get(date), hours?.total) : null;
   const tokensWeek = localWeek ?? providerWeek;
+  const local30d = month
+    ? ((cost?.historyCoverageIsEstablished !== false &&
+      validUpdated &&
+      localDate(updated) === localDate(today) &&
+      (cost?.historyDays == null || cost.historyDays >= 30)
+        ? cost?.last30DaysTokens
+        : null) ?? sum(daysAgo(today, 29), costValue))
+    : null;
+  const provider30d =
+    month && local30d == null ? sum(daysAgo(today, 29), (date) => providerDaily.get(date)) : null;
+  const tokens30d = local30d ?? provider30d;
   const tokenSource =
     localWeek != null
       ? (cost?.source ?? "cost")
       : providerWeek != null
         ? "provider"
-        : costDaily.size || sessionToday != null || cost?.last30DaysTokens != null
+        : localToday != null
           ? (cost?.source ?? "cost")
-          : providerDaily.size
+          : providerToday != null
             ? "provider"
-            : null;
+            : local30d != null
+              ? (cost?.source ?? "cost")
+              : provider30d != null
+                ? "provider"
+                : null;
   const week =
     tokensWeek == null
       ? undefined
@@ -222,14 +238,7 @@ function tokens(cost: Row | undefined, usage: Row | undefined, today: Date, mont
     tokensToday,
     tokensWeek,
     week,
-    ...(month
-      ? {
-          tokens30d:
-            (cost?.historyDays == null || cost.historyDays >= 30 ? cost?.last30DaysTokens : null) ??
-            sum(daysAgo(today, 29), costValue) ??
-            sum(daysAgo(today, 29), (date) => providerDaily.get(date)),
-        }
-      : {}),
+    ...(month ? { tokens30d } : {}),
     tokenSource,
   };
 }
@@ -306,14 +315,19 @@ export async function runUsage(json: boolean, month: boolean): Promise<number> {
   const today = new Date();
   const [usage, cost] = await Promise.all([fetchRows("usage"), fetchRows("cost")]);
   const names = new Set([...usage.rows.keys(), ...cost.rows.keys()]);
-  if (!names.size)
+  if (!names.size) {
+    const reasons = [
+      usage.reason && "usage: " + usage.reason,
+      cost.reason && "cost: " + cost.reason,
+    ]
+      .filter(Boolean)
+      .join("; ");
     throw new Error(
-      "No CodexBar results. " +
-        [usage.reason && "usage: " + usage.reason, cost.reason && "cost: " + cost.reason]
-          .filter(Boolean)
-          .join("; ") +
+      "No CodexBar results." +
+        (reasons ? " " + reasons + "." : "") +
         " Check enabled providers with codexbar usage and token history with codexbar cost.",
     );
+  }
   const incomplete: string[] = [];
   if (usage.failed) incomplete.push("usage");
   if (cost.failed) incomplete.push("cost");
