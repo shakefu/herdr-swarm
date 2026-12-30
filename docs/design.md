@@ -1900,6 +1900,22 @@ opus`), and nothing can change it from outside afterwards; A2A exposes
   with a template and says why, and `config` refuses a terminal that is
   not a bridge.
 
+## Provider usage
+
+`herdr-swarm usage` runs `codexbar usage --json-only` and
+`codexbar cost --json-only` concurrently on this machine. It joins their
+results by provider ID, keeping providers seen on either side. The report
+is independent of agent selection and never changes the limit marks.
+
+The default cost period supplies today's `sessionTokens` and
+`last30DaysTokens`. For providers with only a daily token chart, the
+30-day total requires a point for each local date including today.
+Quota windows keep their own names and reset times. OpenRouter's account
+balance and key allowance are separate. The CLI projects these fields
+into a table or JSON and leaves out identities, project lists and raw
+diagnostics. Partial results survive a failed command or provider with
+exit status 1. Only this subcommand invokes CodexBar.
+
 ## Model selection
 
 A caller that picks `--model` has to know which models each agent offers

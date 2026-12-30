@@ -41,6 +41,8 @@
 - `render.test.ts`: `MarkdownStream` alone: styles, links, wrap. The bridge
   suites run on pipes, so they see the plain transcript, except where
   `startBridge` is given `tty`.
+- `usage.test.ts`: the usage CLI against a sandbox CodexBar shim, including
+  missing CLI, partial results and table and JSON formatting.
 - `resume.test.ts`: native list pagination, replay, continuation and duplicate/failed load guards.
 - `bridge.test.ts`: the bridge end to end over its socket and PTY, and
   its config options: `State.config`, `config.set`, `--model` and
