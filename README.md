@@ -689,7 +689,9 @@ total for today and the six preceding local dates.
 Token counts include cache activity where reported. They come from
 CodexBar's cost history (requested explicitly with `--days 30`) or a provider's daily token chart.
 Missing cost dates count as zero only within established `historyDays` coverage,
-and an inferred sparse zero never overrides a provider chart count for the same date.
+and an inferred sparse zero never overrides a provider chart count for the same
+date; weekly and 30-day sums take the provider count as fill when a displaced
+sparse zero would otherwise leave a gap.
 CodexBar's configured bucket timezone can differ from the local calendar;
 dated buckets, including established sparse zeros, take precedence over session totals.
 Invalid update timestamps and tokenless daily rows cannot establish omitted zeros.
@@ -697,7 +699,8 @@ On a quota-only setup, CodexBar's unsupported-cost answer means cost data is
 unavailable, not a failed report.
 30D aggregates require a current update and coverage not marked incomplete, with
 at least 30 history days when supplied; otherwise dated buckets are summed. Quota windows
-can cover different periods and accounts. A dash or JSON `null` means
+can cover different periods and accounts; windows CodexBar marks as unmeasured
+(`usageKnown: false`) are omitted from `remaining`. A dash or JSON `null` means
 the count is unavailable. Zero means a measured zero.
 
 `--json` gives the local `date` and a `providers` object keyed by provider ID.
@@ -710,7 +713,8 @@ the earlier time actually counted when marked `~`. Only `--30d` adds
 to that provider. A failed fetch or partial provider leaves available rows in
 place, adds `incomplete` to the report, warns on stderr and exits 1, including
 when history is incomplete and both fetches succeed. `tokenSource` identifies
-the WEEK source when available, otherwise the available token source.
+the WEEK source when available, otherwise the available token source; a sum
+mixing cost buckets with provider-chart fill counts reports `cost+provider`.
 
 ### `herdr-swarm ls [--json] [--all]`
 

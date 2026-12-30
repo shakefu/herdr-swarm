@@ -1913,7 +1913,8 @@ scan also needs an explicit zero aggregate. Fall back to a provider's daily
 chart when cost history cannot cover WEEK. Provider charts need a point
 for every requested date. `tokenSource` identifies the WEEK source when
 available, otherwise the TODAY source, then the 30D source when requested.
-If no reported count is available, `tokenSource` is null.
+A sum that mixes cost buckets with provider-chart fill counts reports
+`cost+provider`. If no reported count is available, `tokenSource` is null.
 
 Capture the report date before fetching. Keep `sessionTokens` separate
 from dated buckets; use it for TODAY only when `updatedAt` falls on the
@@ -1923,7 +1924,9 @@ cannot establish sparse coverage, and tokenless daily rows are not evidence
 for omitted zero dates. A 30D aggregate requires coverage not explicitly marked
 incomplete, a valid update on the report date, and at least 30 history days
 when that field is supplied; otherwise sum dated buckets. An inferred sparse
-zero never overrides a provider chart count for the same date. CodexBar's
+zero never overrides a provider chart count for the same date; calendar sums
+take the provider count as fill when a displaced sparse zero would otherwise
+leave a gap. CodexBar's
 configured cost bucket timezone is not exposed
 in these rows, so daily dates remain as supplied and can differ from the
 local calendar. Calendar sums never insert session totals.
@@ -1941,7 +1944,10 @@ through the report time. Otherwise include that whole day. Mark an early
 start with `~` and expose both timestamps in JSON. Keep the original
 daily totals for TODAY and 30D.
 
-Quota windows keep their own names and reset times. OpenRouter's account
+Quota windows keep their own names and reset times. A window an adapter
+marks `usageKnown: false` carries a placeholder percentage, not real headroom:
+it is omitted from `remaining` and never suppresses a measured summary of the
+same shape during deduplication. OpenRouter's account
 balance and key allowance are separate. The CLI projects these fields
 into a table or JSON and leaves out identities, project lists and raw
 diagnostics. Partial results survive a failed command or provider with
