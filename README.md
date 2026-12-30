@@ -1320,7 +1320,8 @@ turn; on a shepherd, also when paused with no working members), `idle`
 (never prompted), `permission` (parent mode; answer with
 `answer_permission`), `error`, `exit`, `message` (a prompt or unpaused
 sibling shepherd event arrived on the caller's own terminal; `from` names
-the sender when known), or `timeout` (`settled: false`; call again — on a
+the sender when known, including during waits on remote or hc-driven
+targets), or `timeout` (`settled: false`; call again — on a
 bridge, `running` plus optional `statusMsg` and `waitingOn` tell an active
 turn apart from a shepherd waiting between turns on working members). With
 several terminals it returns when the first settles and reports the

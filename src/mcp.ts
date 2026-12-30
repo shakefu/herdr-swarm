@@ -31,6 +31,7 @@ import {
   answerPermission,
   cancel,
   DEFAULT_READ_CHARS,
+  DEFAULT_WAIT_SECONDS,
   getConfig,
   kill,
   listSwarm,
@@ -409,6 +410,7 @@ export function createServer(instructions: string, opts: ServerOptions = {}): Mc
   const server = new McpServer({ name: SERVER_NAME, version: VERSION }, { instructions });
   const cap = opts.waitCap ?? null;
   const clampWait = (seconds: number): number => (cap === null ? seconds : Math.min(seconds, cap));
+  const defaultDelegateWait = clampWait(DEFAULT_WAIT_SECONDS);
   const defaultWait = clampWait(DEFAULT_MCP_WAIT_SECONDS);
   const shepherd = opts.shepherd === true;
   const supervise = shepherd && opts.supervise === true;
@@ -791,7 +793,7 @@ export function createServer(instructions: string, opts: ServerOptions = {}): Mc
     .number()
     .optional()
     .describe(
-      `Give up after this long with settled: false (default ${defaultWait}); the remote task keeps running: delegate_wait resumes it.`,
+      `Give up after this long with settled: false (default ${defaultDelegateWait}); the remote task keeps running: delegate_wait resumes it.`,
     );
 
   server.registerTool(
@@ -826,7 +828,7 @@ export function createServer(instructions: string, opts: ServerOptions = {}): Mc
       delegate(args.remote, args.text, {
         ...(args.contextId !== undefined ? { contextId: args.contextId } : {}),
         ...(args.taskId !== undefined ? { taskId: args.taskId } : {}),
-        timeoutSeconds: clampWait(args.timeoutSeconds ?? defaultWait),
+        timeoutSeconds: clampWait(args.timeoutSeconds ?? defaultDelegateWait),
       }),
     ),
   );
@@ -845,7 +847,7 @@ export function createServer(instructions: string, opts: ServerOptions = {}): Mc
     },
     tool((args) =>
       delegateWait(args.remote, args.taskId, {
-        timeoutSeconds: clampWait(args.timeoutSeconds ?? defaultWait),
+        timeoutSeconds: clampWait(args.timeoutSeconds ?? defaultDelegateWait),
       }),
     ),
   );

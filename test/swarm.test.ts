@@ -407,6 +407,12 @@ describe("swarm library", () => {
     for (let i = 0; i < 100 && !fake.get(terminal)?.status; i++) await sleep(100);
     expect(await prompt(terminal, "go")).toMatchObject({ started: true });
 
+    // A direct bridge prompt bypasses hc's own message wakeup.
+    const waiting = wait([terminal], 10);
+    for (let i = 0; i < 100 && !fake.get(terminal)!.waiters.size; i++) await sleep(25);
+    await prompt("t1", '<hc from="t99">check in</hc>');
+    expect((await waiting)[0]).toMatchObject({ settled: true, reason: "message", from: "t99" });
+
     // The unknown terminal rejects at once; the `hc wait` on the busy one must not run
     // on to its 600 s timeout. The fake hc drops a wait whose hc client went away, so
     // an orphan would still be pending there a second later.
