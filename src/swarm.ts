@@ -1346,8 +1346,9 @@ export async function wait(
           // All routes return a timeout snapshot on cancellation. Preserve the
           // caller's wakeup while still awaiting cleanup of hc and remote exec.
           if (message && !result.settled) {
+            const { waitingOn: _waitingOn, ...snapshot } = result;
             return {
-              ...result,
+              ...snapshot,
               settled: true,
               reason: "message" as const,
               reply: null,
