@@ -9,6 +9,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { splitScreen } from "../src/gsd/policy.ts";
 import type { State } from "../src/state.ts";
 import {
+  adopt,
   answerMenu,
   answerPermission,
   cancel,
@@ -452,6 +453,27 @@ describe("swarm library", () => {
     await kill(slow, false);
     // Drain t1's own quick turn before the next test.
     await wait(["t1"], 5);
+  });
+
+  it("omits waitingOn when a caller message settles a shepherd wait", async () => {
+    const shepherd = await bridgeWithEnv({}, ["--shepherd"]);
+    const worker = await bridgeWithEnv({ FAKE_DELAY_MS: "25000" });
+    try {
+      await prompt(worker, "keep working");
+      await adopt(shepherd, worker);
+      for (let i = 0; i < 100 && fake.get(shepherd)?.status?.msg !== "waiting on 1 agent"; i++)
+        await sleep(50);
+      expect((await wait([shepherd], 0))[0]).toMatchObject({ waitingOn: [worker] });
+      const waiting = wait([shepherd], 10);
+      await sleep(200);
+      await prompt("t1", '<hc from="t99">check in</hc>');
+      const [result] = await waiting;
+      expect(result).toMatchObject({ settled: true, reason: "message", from: "t99" });
+      expect(result).not.toHaveProperty("waitingOn");
+    } finally {
+      await kill(shepherd, false);
+      await kill(worker, false);
+    }
   });
 
   it("rejects a spawn with both or neither of agent and template", async () => {
