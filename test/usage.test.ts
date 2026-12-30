@@ -715,9 +715,37 @@ it("does not let a synthetic sparse zero override the provider's count after loc
   );
   // CodexBar's bucket timezone trails the local date, so today's cost bucket
   // does not exist yet; the provider chart's real count must win over a
-  // synthetic sparse 0.
-  expect(JSON.parse(run("--json").stdout).providers.codex).toMatchObject({
+  // synthetic sparse 0, and the displaced day joins the cost sums instead of
+  // nulling them.
+  expect(JSON.parse(run("--json", "--30d").stdout).providers.codex).toMatchObject({
     tokensToday: 500,
-    tokenSource: "provider",
+    tokensWeek: 505,
+    tokens30d: 505,
+    tokenSource: "cost+provider",
   });
+});
+
+it("omits unmeasured windows from remaining without hiding measured summaries", () => {
+  const measured = { usedPercent: 20, windowMinutes: 300, resetsAt: "2027-01-01T00:00:00Z" };
+  fake(
+    [
+      {
+        provider: "antigravity",
+        usage: {
+          primary: measured,
+          extraRateWindows: [
+            // A reset-only window CodexBar cannot measure reports a 0 placeholder.
+            { title: "Claude 5-hour", window: { usedPercent: 0 }, usageKnown: false },
+            // A disabled window repeats the measured summary; it must not
+            // suppress the primary during deduplication.
+            { title: "Claude weekly", window: measured, usageKnown: false },
+          ],
+        },
+      },
+    ],
+    [],
+  );
+  const { providers } = JSON.parse(run("--json").stdout);
+  expect(providers.antigravity.remaining).toEqual({ primary: 80 });
+  expect(providers.antigravity.resetsAt).toEqual({ primary: "2027-01-01T00:00:00Z" });
 });

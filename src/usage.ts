@@ -36,7 +36,9 @@ const row = z.object({
       primary: rate.nullish(),
       secondary: rate.nullish(),
       tertiary: rate.nullish(),
-      extraRateWindows: z.array(z.object({ title: z.string(), window: rate })).nullish(),
+      extraRateWindows: z
+        .array(z.object({ title: z.string(), window: rate, usageKnown: z.boolean().nullish() }))
+        .nullish(),
       details: z.array(detail).nullish(),
     })
     .nullish(),
@@ -197,6 +199,27 @@ function tokens(cost: Row | undefined, usage: Row | undefined, today: Date, mont
       ? 0
       : undefined;
   }
+  // Calendar sums prefer explicit cost buckets; a displaced sparse zero falls
+  // back to the provider's real count for that date instead of failing the sum.
+  interface SourceTrack {
+    cost: boolean;
+    provider: boolean;
+  }
+  function combinedValue(date: string, track: SourceTrack) {
+    if (costDaily.has(date)) {
+      track.cost = true;
+      return costDaily.get(date);
+    }
+    if (sparse && providerDaily.has(date) && date >= coverageStart! && date <= localDate(anchor)) {
+      track.provider = true;
+      return providerDaily.get(date);
+    }
+    return costValue(date);
+  }
+  function sourceOf(track: SourceTrack) {
+    if (track.provider) return track.cost ? "cost+provider" : "provider";
+    return cost?.source ?? "cost";
+  }
   // Session totals never replace dated buckets or enter calendar sums.
   const sessionToday =
     validUpdated && localDate(updated) === localDate(today) ? cost?.sessionTokens : undefined;
@@ -221,27 +244,29 @@ function tokens(cost: Row | undefined, usage: Row | undefined, today: Date, mont
   const reset = weekStart(rateWindows(usage), today);
   const start = reset ?? daysAgo(today, 6);
   const day = daysAgo(start, 0);
-  const localWeek = sum(day, costValue);
+  const weekSources: SourceTrack = { cost: false, provider: false };
+  const localWeek = sum(day, (date) => combinedValue(date, weekSources));
   const hours =
     localWeek == null && start > day ? resetHours(chart("Hourly tokens"), start, today) : undefined;
   const countedFrom = hours?.from ?? day;
   const providerWeek =
     localWeek == null ? sum(day, (date) => providerDaily.get(date), hours?.total) : null;
   const tokensWeek = localWeek ?? providerWeek;
+  const monthSources: SourceTrack = { cost: false, provider: false };
   const local30d = month
     ? ((cost?.historyCoverageIsEstablished !== false &&
       validUpdated &&
       localDate(updated) === localDate(today) &&
       (cost?.historyDays == null || cost.historyDays >= 30)
         ? cost?.last30DaysTokens
-        : null) ?? sum(daysAgo(today, 29), costValue))
+        : null) ?? sum(daysAgo(today, 29), (date) => combinedValue(date, monthSources)))
     : null;
   const provider30d =
     month && local30d == null ? sum(daysAgo(today, 29), (date) => providerDaily.get(date)) : null;
   const tokens30d = local30d ?? provider30d;
   const tokenSource =
     localWeek != null
-      ? (cost?.source ?? "cost")
+      ? sourceOf(weekSources)
       : providerWeek != null
         ? "provider"
         : localToday != null
@@ -249,7 +274,7 @@ function tokens(cost: Row | undefined, usage: Row | undefined, today: Date, mont
           : providerToday != null
             ? "provider"
             : local30d != null
-              ? (cost?.source ?? "cost")
+              ? sourceOf(monthSources)
               : provider30d != null
                 ? "provider"
                 : null;
@@ -282,15 +307,22 @@ function labelFor(label: string, minutes?: number | null): string {
 function rateWindows(usage: Row | undefined) {
   const data = usage?.usage;
   const extra = data?.extraRateWindows ?? [];
-  const windows = [];
+  const windows: {
+    title: string;
+    window: z.infer<typeof rate>;
+    usageKnown?: boolean | null;
+  }[] = [];
   for (const slot of ["primary", "secondary", "tertiary"] as const) {
     const window = data?.[slot];
     if (!window) continue;
     // Antigravity repeats its model summaries in the more specific named windows.
+    // An unmeasured entry (usageKnown: false) carries a placeholder and never
+    // suppresses the measured summary.
     if (
       usage?.provider === "antigravity" &&
       extra.some(
         (e) =>
+          e.usageKnown !== false &&
           e.window.windowMinutes === window.windowMinutes &&
           e.window.usedPercent === window.usedPercent &&
           e.window.resetsAt === window.resetsAt,
@@ -317,7 +349,9 @@ function quotas(usage: Row | undefined) {
     }
     if (remaining.balance || remaining.key) return { remaining };
   }
-  for (const { title, window } of rateWindows(usage)) {
+  for (const { title, window, usageKnown } of rateWindows(usage)) {
+    // Unmeasured windows report a placeholder percentage, not real headroom.
+    if (usageKnown === false) continue;
     if (window.usedPercent == null) continue;
     const key = labelFor(title, window.windowMinutes);
     remaining[key] = Number(Math.max(0, 100 - window.usedPercent).toFixed(4));
