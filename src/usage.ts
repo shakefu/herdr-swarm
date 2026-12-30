@@ -24,6 +24,7 @@ const row = z.object({
   provider: z.string().min(1),
   error: z.unknown().optional(),
   source: z.string().nullish(),
+  daily: z.array(z.object({ date: z.string(), totalTokens: z.number().nullish() })).nullish(),
   sessionTokens: z.number().nullish(),
   last30DaysTokens: z.number().nullish(),
   historyCoverageIsEstablished: z.boolean().nullish(),
@@ -82,36 +83,105 @@ function fetchRows(command: "usage" | "cost"): Promise<Result> {
   });
 }
 
-// Daily charts use local dates. Require a complete window before adding up a month.
-function tokens(cost: Row | undefined, details: z.infer<typeof detail>[], today: Date) {
-  if (cost?.sessionTokens != null || cost?.last30DaysTokens != null) {
-    return {
-      tokensToday: cost.sessionTokens ?? null,
-      tokens30d: cost.last30DaysTokens ?? null,
-      tokenSource: cost.source ?? "cost",
-    };
-  }
-  const points = details.find(
-    ({ chart }) => chart?.unit === "tokens" && chart.title === "Daily tokens",
-  )?.chart?.points;
-  const daily = new Map(points?.map((p) => [p.label, p.value]));
-  const day = new Date(today);
-  const tokensToday = daily.get(localDate(day)) ?? null;
-  let total = 0;
-  for (let i = 0; i < 30; i++) {
-    const count = daily.get(localDate(day));
-    if (count == null)
-      return { tokensToday, tokens30d: null, tokenSource: points?.length ? "provider" : null };
-    total += count;
-    day.setDate(day.getDate() - 1);
-  }
-  return { tokensToday, tokens30d: total, tokenSource: "provider" };
-}
-
 function localDate(date: Date): string {
   return [date.getFullYear(), date.getMonth() + 1, date.getDate()]
     .map((n) => String(n).padStart(2, "0"))
     .join("-");
+}
+
+const weekMinutes = 7 * 24 * 60;
+const weekMs = weekMinutes * 60_000;
+
+// Prefer the provider's own weekly reset. Model-specific windows can disagree.
+function weekStart(windows: ReturnType<typeof rateWindows>, now: Date) {
+  const resets = new Set<number>();
+  for (const { title, window } of windows) {
+    const general = /^(week|weekly)( usage)?$/i.test(title);
+    if (window.windowMinutes !== weekMinutes && !(general && window.windowMinutes == null))
+      continue;
+    if (!window.resetsAt) continue;
+    const next = Date.parse(window.resetsAt);
+    if (!(next > now.getTime() && next <= now.getTime() + weekMs)) continue;
+    if (general) return new Date(next - weekMs);
+    resets.add(next);
+  }
+  if (resets.size === 1) return new Date([...resets][0]! - weekMs);
+  return null;
+}
+
+function daysAgo(today: Date, n: number) {
+  return new Date(today.getFullYear(), today.getMonth(), today.getDate() - n);
+}
+
+// Use the hourly chart only when it covers the whole part of the reset day we need.
+// Dates with a clock change have ambiguous hourly labels, so keep the daily bucket.
+function resetHours(points: Map<string, number>, start: Date, now: Date) {
+  const from = new Date(start);
+  from.setMinutes(0, 0, 0);
+  const tomorrow = daysAgo(start, -1);
+  if (!points.size || tomorrow.getTimezoneOffset() !== daysAgo(start, 0).getTimezoneOffset())
+    return;
+  let total = 0;
+  for (const d = new Date(from); d < tomorrow && d <= now; d.setHours(d.getHours() + 1)) {
+    const value = points.get(localDate(d) + " " + String(d.getHours()).padStart(2, "0") + ":00");
+    if (value == null) return;
+    total += value;
+  }
+  return { from, total };
+}
+
+function tokens(cost: Row | undefined, usage: Row | undefined, today: Date, month: boolean) {
+  function chart(title: string) {
+    const points = usage?.usage?.details?.find(
+      ({ chart }) => chart?.unit === "tokens" && chart.title === title,
+    )?.chart?.points;
+    return new Map(points?.map((p) => [p.label, p.value]));
+  }
+  const local =
+    !!cost?.daily?.length || cost?.sessionTokens != null || cost?.last30DaysTokens != null;
+  const daily = local
+    ? new Map(cost?.daily?.map((d) => [d.date, d.totalTokens]))
+    : chart("Daily tokens");
+  const tokenSource = local ? (cost?.source ?? "cost") : daily.size ? "provider" : null;
+  if (cost?.sessionTokens != null) daily.set(localDate(today), cost.sessionTokens);
+  const tokensToday = daily.get(localDate(today)) ?? null;
+
+  // Cost history omits inactive dates. Provider charts must explicitly cover each date.
+  const sparse = !!cost?.daily?.length && cost.historyCoverageIsEstablished === true;
+  function sum(from: Date, first?: number) {
+    let total = 0;
+    for (const d = new Date(from); d <= today; d.setDate(d.getDate() + 1)) {
+      const date = localDate(d);
+      if (sparse && !daily.has(date)) continue;
+      const n = (d.getTime() === from.getTime() ? first : undefined) ?? daily.get(date);
+      if (n == null) return null;
+      total += n;
+    }
+    return total;
+  }
+
+  const reset = weekStart(rateWindows(usage), today);
+  const start = reset ?? daysAgo(today, 6);
+  const day = daysAgo(start, 0);
+  const hours =
+    !local && start > day ? resetHours(chart("Hourly tokens"), start, today) : undefined;
+  const countedFrom = hours?.from ?? day;
+  const tokensWeek = sum(day, hours?.total);
+  const week =
+    tokensWeek == null
+      ? undefined
+      : {
+          basis: reset ? "reset" : "rolling",
+          start: start.toISOString(),
+          ...(countedFrom < start ? { countedFrom: countedFrom.toISOString() } : {}),
+        };
+  return {
+    tokensToday,
+    tokensWeek,
+    week,
+    ...(month ? { tokens30d: cost?.last30DaysTokens ?? sum(daysAgo(today, 29)) } : {}),
+    tokenSource,
+  };
 }
 
 function labelFor(label: string, minutes?: number | null): string {
@@ -123,21 +193,8 @@ function labelFor(label: string, minutes?: number | null): string {
   return label.replace(/5-hour( usage)?$/, "5h").replace(/ weekly$/, " week");
 }
 
-function quotas(usage: Row | undefined) {
+function rateWindows(usage: Row | undefined) {
   const data = usage?.usage;
-  const remaining: Record<string, number | string> = Object.create(null);
-  const resetsAt: Record<string, string> = Object.create(null);
-  // OpenRouter's generic "Credits" percentage can refer to the key cap, not the account.
-  if (usage?.provider === "openrouter") {
-    for (const section of data?.details ?? []) {
-      for (const item of section.rows ?? []) {
-        if (section.title === "Credits" && item.label === "Remaining")
-          remaining.balance = item.value;
-        if (item.label === "API key remaining") remaining.key = item.value;
-      }
-    }
-    if (remaining.key) return { remaining };
-  }
   const extra = data?.extraRateWindows ?? [];
   const windows = [];
   for (const slot of ["primary", "secondary", "tertiary"] as const) {
@@ -156,7 +213,25 @@ function quotas(usage: Row | undefined) {
       continue;
     windows.push({ title: usage?.rateWindowLabels?.[slot] ?? slot, window });
   }
-  for (const { title, window } of [...windows, ...extra]) {
+  return [...windows, ...extra];
+}
+
+function quotas(usage: Row | undefined) {
+  const data = usage?.usage;
+  const remaining: Record<string, number | string> = Object.create(null);
+  const resetsAt: Record<string, string> = Object.create(null);
+  // OpenRouter's generic "Credits" percentage can refer to the key cap, not the account.
+  if (usage?.provider === "openrouter") {
+    for (const section of data?.details ?? []) {
+      for (const item of section.rows ?? []) {
+        if (section.title === "Credits" && item.label === "Remaining")
+          remaining.balance = item.value;
+        if (item.label === "API key remaining") remaining.key = item.value;
+      }
+    }
+    if (remaining.key) return { remaining };
+  }
+  for (const { title, window } of rateWindows(usage)) {
     if (window.usedPercent == null) continue;
     const key = labelFor(title, window.windowMinutes);
     remaining[key] = Number(Math.max(0, 100 - window.usedPercent).toFixed(4));
@@ -177,7 +252,7 @@ function display(value: number | string): string {
   return Math.round(value) + "%";
 }
 
-export async function runUsage(json: boolean): Promise<number> {
+export async function runUsage(json: boolean, month: boolean): Promise<number> {
   const [usage, cost] = await Promise.all([fetchRows("usage"), fetchRows("cost")]);
   const today = new Date();
   const names = new Set([...usage.rows.keys(), ...cost.rows.keys()]);
@@ -197,7 +272,7 @@ export async function runUsage(json: boolean): Promise<number> {
       return [
         name,
         {
-          ...tokens(c, u?.usage?.details ?? [], today),
+          ...tokens(c, u, today, month),
           ...quotas(u),
           ...(partial ? { partial: true } : {}),
         },
@@ -211,9 +286,22 @@ export async function runUsage(json: boolean): Promise<number> {
       const left = Object.entries(p.remaining)
         .map(([key, v]) => printable(key) + " " + display(v))
         .join(", ");
-      return [name, count(p.tokensToday), count(p.tokens30d), left || "—"];
+      const weekly =
+        (p.week?.countedFrom ? "~" : "") +
+        count(p.tokensWeek) +
+        (p.week?.basis === "rolling" ? " (7d)" : "");
+      return [
+        name,
+        count(p.tokensToday),
+        weekly,
+        ...(month ? [count(p.tokens30d ?? null)] : []),
+        left || "—",
+      ];
     });
-    process.stdout.write(formatTable([["PROVIDER", "TODAY", "30D", "REMAINING"], ...rows]) + "\n");
+    const header = ["PROVIDER", "TODAY", "WEEK", ...(month ? ["30D"] : []), "REMAINING"];
+    process.stdout.write(formatTable([header, ...rows]) + "\n");
+    if (Object.values(providers).some((p) => p.week?.countedFrom))
+      process.stdout.write("~ includes the full reset day or hour.\n");
   }
   if (!incomplete.length) return 0;
   process.stderr.write(
