@@ -49,6 +49,8 @@ export const EVENT_REPLY_CAP = 4000;
 const BACKOFF_MS = [1000, 2000, 5000, 10_000];
 /** A created child's `joined` waits this long for its labels and first status report. */
 const JOIN_SETTLE_MS = 1000;
+/** A working member's cleared status waits this long so a normal exit emits `exit` alone. */
+const CLEAR_SETTLE_MS = 250;
 const ENRICH_TIMEOUT_MS = 15_000;
 /** The GSD rules' suggestion for one `done`: `hc get`, git, and a router that may take 20 s. */
 const GSD_TIMEOUT_MS = 45_000;
@@ -92,7 +94,7 @@ export interface Adopted extends Member {
 }
 
 export type SwarmEventType =
-  "joined" | "left" | "ready" | "done" | "blocked" | "error" | "exit" | "note";
+  "joined" | "left" | "ready" | "idle" | "done" | "blocked" | "error" | "exit" | "note";
 
 export interface EventPermission {
   requestId: string;
@@ -178,6 +180,7 @@ export interface WatcherOptions {
   /** Tests shorten these. */
   backoffMs?: number[];
   joinSettleMs?: number;
+  clearSettleMs?: number;
   enrichTimeoutMs?: number;
   gsdTimeoutMs?: number;
   firstMessagePollMs?: number;
@@ -239,6 +242,8 @@ interface Tracked {
   seq: number;
   /** `joined` is still to go out. */
   joinTimer: NodeJS.Timeout | null;
+  /** A cleared status from `working` waits briefly to tell a shell return from an exit. */
+  idleTimer: NodeJS.Timeout | null;
   /** A held `joined` goes out by then, whatever hc says about the first message. */
   joinDeadline: number;
   /** It reported a status at some point. */
@@ -353,7 +358,7 @@ export class Watcher {
    */
   settling(): boolean {
     if (this.fetching > 0) return true;
-    for (const t of this.tracked.values()) if (t.joinTimer) return true;
+    for (const t of this.tracked.values()) if (t.joinTimer || t.idleTimer) return true;
     return false;
   }
 
@@ -541,6 +546,8 @@ export class Watcher {
     for (const t of this.tracked.values()) {
       if (t.joinTimer) clearTimeout(t.joinTimer);
       t.joinTimer = null;
+      if (t.idleTimer) clearTimeout(t.idleTimer);
+      t.idleTimer = null;
     }
     for (const resolve of this.readyWaiters.splice(0)) resolve();
   }
@@ -736,6 +743,7 @@ export class Watcher {
       doneTurn: state === "done" ? turn : -1,
       seq,
       joinTimer: null,
+      idleTimer: null,
       joinDeadline:
         (typeof info.created_ms === "number" ? info.created_ms : Date.now()) +
         (this.opts.firstMessageWaitMs ?? FIRST_MESSAGE_WAIT_MS),
@@ -831,6 +839,7 @@ export class Watcher {
     t.info = { ...t.info, labels };
     t.adopted = this.labelIsMine(labels, t.member.terminal);
     if (!t.child && !t.adopted) {
+      this.clearIdleTimer(t);
       this.flushJoin(t);
       this.tracked.delete(t.member.terminal);
       this.opts.gsd?.forget?.(t.member.terminal);
@@ -863,6 +872,7 @@ export class Watcher {
     const prevMsg = t.member.msg;
     const prevBlocked = t.blocked;
     const next = stateOf(status);
+    if (next !== null) this.clearIdleTimer(t);
     if (status?.app) t.app = status.app;
     t.member.status = next;
     t.member.msg = status?.msg ?? null;
@@ -895,6 +905,10 @@ export class Watcher {
         t.doneTurn = t.member.turn;
         await this.emitDone(t);
       }
+    } else if (next === "idle" && prev === "working") {
+      await this.emitIdle(t);
+    } else if (next === null && prev === "working") {
+      this.armClear(t, this.opts.clearSettleMs ?? CLEAR_SETTLE_MS);
     } else if (next === "blocked") {
       if (prev !== "blocked" || msg !== prevMsg || t.blocked !== prevBlocked) {
         await this.emitBlocked(t);
@@ -905,6 +919,7 @@ export class Watcher {
   }
 
   private exit(t: Tracked, reason: string, exitCode: number | null): void {
+    this.clearIdleTimer(t);
     this.flushJoin(t);
     this.tracked.delete(t.member.terminal);
     this.membersChanged();
@@ -913,6 +928,39 @@ export class Watcher {
   }
 
   // ---- events -----------------------------------------------------------------------
+
+  private clearIdleTimer(t: Tracked): void {
+    if (!t.idleTimer) return;
+    clearTimeout(t.idleTimer);
+    t.idleTimer = null;
+  }
+
+  private armClear(t: Tracked, ms: number): void {
+    this.clearIdleTimer(t);
+    t.idleTimer = setTimeout(() => this.handle(() => this.clearDue(t)), ms);
+  }
+
+  /**
+   * A working member cleared its status (`state=clear`) without finishing yet.
+   * If its terminal ended meanwhile, report `exit`; if it is still live with no
+   * status (a TUI that exited back to its shell), wake the shepherd with `idle`.
+   */
+  private async clearDue(t: Tracked): Promise<void> {
+    if (!t.idleTimer) return;
+    t.idleTimer = null;
+    if (!this.tracked.has(t.member.terminal) || t.member.status !== null) return;
+    const record = await this.lookup(t.member.terminal);
+    if (!this.tracked.has(t.member.terminal) || t.member.status !== null) return;
+    if (record === null) {
+      this.exit(t, "removed", null);
+      return;
+    }
+    if (record?.state === "finished") {
+      this.exit(t, record.reason ?? "exited", record.exit_code ?? null);
+      return;
+    }
+    await this.emitIdle(t, { reason: "status cleared" });
+  }
 
   private flushJoin(t: Tracked): void {
     if (!t.joinTimer) return;
@@ -993,6 +1041,29 @@ export class Watcher {
       this.fetching--;
     }
     this.emit(t, "done", extra);
+  }
+
+  /**
+   * `idle` after `working` without `done` (an interrupted TUI, a stopped child
+   * shepherd, or a program that cleared its status back to an interactive shell),
+   * with the last reply or screen tail so the shepherd can inspect and act.
+   */
+  private async emitIdle(t: Tracked, extra: Partial<SwarmEvent> = {}): Promise<void> {
+    if (t.member.turn > 0) extra.turn = t.member.turn;
+    if (t.member.msg) extra.msg = t.member.msg;
+    this.fetching++;
+    try {
+      const text = await withTimeout(lastAgentText(t.member.terminal), this.enrichTimeout());
+      if (text) {
+        extra.reply = tailChars(text, EVENT_REPLY_CAP);
+        if (extra.reply.length < text.length) extra.truncated = true;
+      }
+    } catch (err) {
+      extra.enrichError = errorMessage(err);
+    } finally {
+      this.fetching--;
+    }
+    this.emit(t, "idle", extra);
   }
 
   /** Only a TUI member of this machine gets a suggestion: see `applyNext`. */
@@ -1276,7 +1347,7 @@ export function formatEventPrompt(all: SwarmEvent[]): string {
 
     const body: string[] = [];
     if (e.next) body.push(nextLine(e.next));
-    if (e.type === "done" && e.reply) body.push(replyBody(e.reply));
+    if ((e.type === "done" || e.type === "idle") && e.reply) body.push(replyBody(e.reply));
     if (e.type === "blocked") {
       for (const request of e.permissions ?? []) {
         body.push(

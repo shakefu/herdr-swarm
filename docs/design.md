@@ -318,7 +318,7 @@ after 60 s by default (`tool_timeout_ms` / `KIMI_MCP_TOOL_TIMEOUT_MS`), so
 | ------------------- | ----------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
 | `spawn`             | `agent` or `template`, `task?`, `name?`, `cwd?`, `permissions?`, `show?`, `notify?`, `outlive?` | `{terminal, agent, name, parent, cwd, permissions}`                                        |
 | `prompt`            | `terminal`, `text`                                                                              | `{turn}` (bridge) or hc's `{started, status, turn}`                                        |
-| `wait`              | `terminal` or `terminals[]`, `timeoutSeconds?` (default 600)                                    | per terminal: `{settled, status, stopReason, reply, pendingPermissions, exit}`             |
+| `wait`              | `terminal` or `terminals[]`, `timeoutSeconds?` (default 120; CLI 600)                           | per terminal: `{settled, reason, status, statusMsg?, running?, waitingOn?, stopReason, reply, pendingPermissions, exit, from?}` |
 | `read`              | `terminal`, `turns?` (default 1), `maxChars?` (default 16000)                                   | transcript text of the last turns (bridge) or the screen (`hc read`)                       |
 | `cancel`            | `terminal`                                                                                      | `null`                                                                                     |
 | `kill`              | `terminal`, `graceful?` (default true)                                                          | `null`                                                                                     |
@@ -337,11 +337,13 @@ starts a plain TUI agent works too.
 `wait` settles when the target has no turn running and none queued after
 at least one turn (`turn_end`), when it was never prompted (`idle`), when
 a permission request is pending (`permission`, parent mode), on an agent
-error, when the agent exits, when an hc-driven target's wait ends because
-some terminal sent a message to the caller's own terminal (`message`), or
-at the timeout (`settled: false`; call again). With several terminals it
-returns when the first settles. `reply` is the agent text of the last
-turn, capped; `read` gives more.
+error, when the agent exits, when a prompt or an unpaused sibling shepherd
+event arrives on the caller's own terminal (`message`, with `from`), or at
+the timeout (`settled: false`; call again). On a bridge target, `running`
+and optional `statusMsg` / `waitingOn` expose whether a shepherd is
+actively in a turn or waiting between turns on working members. With
+several terminals it returns when the first settles. `reply` is the agent
+text of the last turn, capped; `read` gives more.
 
 `spawn` with `agent` runs `hc run --bg --json --no-notify ... --
 herdr-swarm run <agent> ...` and returns once the bridge has published
@@ -865,19 +867,22 @@ an event.
 
 ### Events
 
-The watcher turns hc events into seven kinds. `working` and `idle` are
-tracked on the member and produce nothing, except for the one `idle`
-that is `ready`.
+The watcher turns hc events into eight kinds (plus `note` check-ins from
+golden mode or the idle-wait watchdog). `working` is tracked on the member
+and produces nothing; `idle` produces `ready` for an unsent first message
+and `idle` when a `working` member drops to `idle` (or clears its status
+back to a live shell) without `done`.
 
-| Event     | When                                              | Carries                                                   |
-| --------- | ------------------------------------------------- | --------------------------------------------------------- |
-| `joined`  | a child is created, or a terminal gains the label | the member; `task: "not sent"` and hc's reason, see below |
-| `left`    | an adopted member loses the label                 | the member                                                |
-| `ready`   | a member whose task was not sent reports `idle`   | `task: "not sent"`                                        |
-| `done`    | a member's status becomes `done`                  | status msg, turn, the reply                               |
-| `blocked` | a member's status becomes `blocked`               | kind, status msg, a bridge's pending permission requests  |
-| `error`   | a member's status becomes `error`                 | status msg                                                |
-| `exit`    | a member's terminal finishes or is removed        | reason, exit code                                         |
+| Event     | When                                                                      | Carries                                                   |
+| --------- | ------------------------------------------------------------------------- | --------------------------------------------------------- |
+| `joined`  | a child is created, or a terminal gains the label                         | the member; `task: "not sent"` and hc's reason, see below |
+| `left`    | an adopted member loses the label                                         | the member                                                |
+| `ready`   | a member whose task was not sent reports `idle`                           | `task: "not sent"`                                        |
+| `idle`    | a `working` member drops to `idle` or clears status while staying live    | status msg, turn, reason (`status cleared`), the reply    |
+| `done`    | a member's status becomes `done`                                          | status msg, turn, the reply                               |
+| `blocked` | a member's status becomes `blocked`                                       | kind, status msg, a bridge's pending permission requests  |
+| `error`   | a member's status becomes `error`                                         | status msg                                                |
+| `exit`    | a member's terminal finishes or is removed                                | reason, exit code                                         |
 
 A created child's `joined` waits for its first status report, at most
 1 s, and goes out before any other event about it: a bridge started from
@@ -918,9 +923,9 @@ delivered either.
 Details are fetched before the event is handed on, one event at a time,
 so events keep their order:
 
-- `done`: the reply is the agent text of the member's last turn for a
-  bridge, and the tail of the screen (`hc read`) for a TUI member, capped
-  at its last 4000 characters. `read` gives the agent more.
+- `done` and `idle`: the reply is the agent text of the member's last turn
+  for a bridge, and the tail of the screen (`hc read`) for a TUI member,
+  capped at its last 4000 characters. `read` gives the agent more.
 - `blocked` with kind `permission` on a bridge: its pending permission
   requests (request id, title, options), so the agent can call
   `answer_permission` straight from the event.
@@ -972,9 +977,16 @@ parent waiting on a nested shepherd would see it finish many times. So:
   subtree is quiet: no member working, nothing buffered, and no event on
   its way (the watcher is fetching its details, or holding back a new
   child's `joined`).
-- When the last working member goes quiet and leaves no event to deliver,
-  the shepherd moves from that waiting `working` to `done` without a
-  turn.
+- When the last working member goes quiet and leaves no unhandled event to
+  deliver (for example a golden-mode handled note, or a released working
+  member), the shepherd moves from that waiting `working` to `done`
+  without a turn. A working member that drops to `idle` without `done`
+  emits an `idle` event first so the shepherd wakes to inspect before
+  settling. While waiting on working members with no new events for
+  `HERDR_SWARM_SHEPHERD_WAIT_MS` (default 5 minutes), the bridge wakes the
+  shepherd with a check-in `note` per working member. A paused shepherd
+  with no working members keeps its `waiting on 0 agents` status while
+  events are held, and `wait` settles instead of deadlocking on the pause.
 
 The waiting report is made at a turn's end only. A member that starts
 working while the shepherd reports `done` does not move it back to

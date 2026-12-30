@@ -41,6 +41,7 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
   const [word, ...rest] = line.replace(/\\x1b/g, "").trim().split(" ");
   if (word === "exit") process.exit(Number(rest[0] ?? 0));
   else if (word === "say") process.stdout.write(rest.join(" ") + "\\n");
+  else if (word === "clear") process.stdout.write("\\x1b]7501;state=clear\\x1b\\\\");
   else report(word, rest.join(" "));
 });
 `;
@@ -206,9 +207,10 @@ async function watch(opts: WatcherOptions = {}, me?: string): Promise<Watched> {
   };
 }
 
-/** Nothing more arrives: give late events a moment, then compare. */
+/** Nothing more arrives: give late events a moment and any in-flight enrichment, then compare. */
 async function settled(w: Watched): Promise<string[]> {
   await sleep(300);
+  await until(() => !w.watcher.settling(), "the watcher to finish settling");
   return w.events.map((e) => `${e.type} ${e.terminal}`);
 }
 
@@ -306,6 +308,60 @@ describe("shepherd watcher", () => {
     expect(w.memberLists.some((list) => list[0]?.status === "blocked")).toBe(true);
   });
 
+  it("emits idle when a working member drops to idle or clears status, and only exit when it finishes", async () => {
+    const w = await watch({ clearSettleMs: 120 } as WatcherOptions);
+    const child = await probe(w.me, ["--name", "worker"]);
+    // An initial idle is not an idle event.
+    tell(child, "idle");
+    await w.next("joined", child);
+    expect(w.of("idle", child)).toEqual([]);
+
+    // Interrupted or stopped from working without reporting done: wakes the shepherd with screen tail.
+    tell(child, "working");
+    await until(() => w.watcher.working() === 1, "working");
+    tell(child, "say stopped mid-flight");
+    tell(child, "idle interrupted");
+    const dropped = await w.next("idle", child);
+    expect(dropped).toMatchObject({
+      type: "idle",
+      terminal: child,
+      name: "worker",
+      turn: 1,
+      msg: "interrupted",
+    });
+    expect(dropped.reply).toContain("stopped mid-flight");
+
+    // Repeated idle or done -> idle does not emit another idle event.
+    tell(child, "idle interrupted");
+    tell(child, "working");
+    tell(child, "done finished");
+    await w.next("done", child);
+    tell(child, "idle");
+    await sleep(150);
+    expect(w.of("idle", child)).toHaveLength(1);
+
+    // Program exits back to an interactive shell (state=clear) while the terminal stays live.
+    tell(child, "working");
+    await until(() => w.watcher.working() === 1, "working before clear");
+    tell(child, "say back at shell prompt");
+    tell(child, "clear");
+    const cleared = await w.next("idle", child, 2);
+    expect(cleared).toMatchObject({
+      type: "idle",
+      terminal: child,
+      reason: "status cleared",
+    });
+    expect(cleared.reply).toContain("back at shell prompt");
+
+    // Normal terminal exit clears status right before finished: only exit is emitted.
+    tell(child, "working");
+    await until(() => w.watcher.working() === 1, "working before exit");
+    tell(child, "exit 0");
+    await w.next("exit", child);
+    await sleep(200);
+    expect(w.of("idle", child)).toHaveLength(2);
+  });
+
   it("reports an exit code, ignores grandchildren and never reports itself", async () => {
     const w = await watch({ joinSettleMs: 100 });
     const child = await probe(w.me);
@@ -386,14 +442,14 @@ describe("shepherd watcher", () => {
       expect(await later.next("ready", child)).toMatchObject({ task: "not sent" });
       expect(later.watcher.members()[0]!.task).toBeUndefined();
 
-      // Once: neither a repeated report nor a later turn's end is another.
+      // Once: neither a repeated report nor a later turn's end is another ready.
       tell(child, "idle");
       tell(child, "working");
       tell(child, "idle");
       await until(() => w.watcher.members()[0]?.turn === 1, "the turn");
-      expect(await settled(w)).toEqual([`joined ${child}`, `ready ${child}`]);
-      expect(await settled(late)).toEqual([`joined ${child}`, `ready ${child}`]);
-      expect(await settled(later)).toEqual([`joined ${child}`, `ready ${child}`]);
+      expect(await settled(w)).toEqual([`joined ${child}`, `ready ${child}`, `idle ${child}`]);
+      expect(await settled(late)).toEqual([`joined ${child}`, `ready ${child}`, `idle ${child}`]);
+      expect(await settled(later)).toEqual([`joined ${child}`, `ready ${child}`, `idle ${child}`]);
       // After a turn it is a member like any other: a new watcher has nothing to add.
       const last = await watch({}, w.me);
       expect((await last.next("joined", child)).task).toBeUndefined();
@@ -427,7 +483,13 @@ describe("shepherd watcher", () => {
       await until(() => w.watcher.working() === 1, "the task at work");
       tell(fine, "idle");
       await until(() => w.watcher.working() === 0, "idle");
-      expect(await settled(w)).toEqual([`joined ${silent}`, `joined ${fine}`]);
+      expect(w.of("ready")).toEqual([]);
+      expect(await settled(w)).toEqual([
+        `joined ${silent}`,
+        `idle ${silent}`,
+        `joined ${fine}`,
+        `idle ${fine}`,
+      ]);
     } finally {
       fake.settings.statusWaitMs = 5000;
     }

@@ -149,6 +149,7 @@ function summary(e) {
   if (e.type === "ready") return e.task ? `at its prompt, task ${e.task}` : "at its prompt";
   if (e.type === "left") return "released";
   if (e.type === "done") return firstLine(e.reply) || e.msg || e.enrichError || "";
+  if (e.type === "idle") return firstLine(e.reply) || e.msg || e.reason || e.enrichError || "went idle";
   if (e.type === "blocked") return [e.blocked, e.msg].filter(Boolean).join(": ");
   if (e.type === "error") return e.msg ?? "";
   if (e.type === "note") return e.handled ?? e.next?.reason ?? e.nextError ?? e.reason ?? "";

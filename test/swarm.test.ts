@@ -418,6 +418,36 @@ describe("swarm library", () => {
     await kill(terminal, false);
   });
 
+  it("wakes a bridge wait early with reason message when the caller's own bridge gets a prompt", async () => {
+    const slow = await bridgeWithEnv({ FAKE_DELAY_MS: "25000" });
+    await prompt(slow, "take your time");
+    const getsBefore = fake.state.commands.filter((c) => c[0] === "get" && c[1] === slow).length;
+    const waiting = wait([slow], 25);
+    for (
+      let i = 0;
+      i < 200 &&
+      fake.state.commands.filter((c) => c[0] === "get" && c[1] === slow).length <= getsBefore;
+      i++
+    ) {
+      await sleep(25);
+    }
+    await sleep(150);
+    // Another terminal sends a message to t1 (the caller's own bridge) while wait is blocked.
+    await fake.cli(["send", "t1", "--", '<hc from="t99">need your decision</hc>']);
+    const [woke] = await waiting;
+    expect(woke).toMatchObject({
+      terminal: slow,
+      settled: true,
+      reason: "message",
+      status: "working",
+      running: true,
+      from: "t99",
+    });
+    await kill(slow, false);
+    // Drain t1's own quick turn before the next test.
+    await wait(["t1"], 5);
+  });
+
   it("rejects a spawn with both or neither of agent and template", async () => {
     await expect(spawnChild({ agent: "fake", template: "reviewer" })).rejects.toThrow(
       /exactly one/,

@@ -1185,7 +1185,7 @@ them to the agent at all.
 | `spawn`             | `agent` or `template`, `task?`, `name?`, `cwd?`, `permissions?`, `model?`, `effort?`, `level?` (with `avoid?`, `strict?`, `fast?`, `resellers?`), `show?`, `notify?`, `outlive?`, `on?` | `{terminal, agent, name, parent, cwd, permissions, model?, effort?, template?, firstMessage?, picked?, warnings?}`; returns at once; `picked` (with `level`) is a `pick_models` pick plus its `level`             |
 | `pick_models`       | `level`, `count?`, `avoid?`, `strict?`, `fast?`, `resellers?`, `agent?`                                                                                                                 | `{level, picks: [{agent, model, effort, key, name, lab, measuredAt, ability, error, cost, weighedCost, costGuessed, costBasis}], short, avoidIgnored, alikeRepeated, avoidUnknown, outOfTokens?}`; starts nothing |
 | `prompt`            | `terminal`, `text`                                                                                                                                                                      | `{turn}` (bridge) or hc's `{started, status, turn}`                                                                                                                                                               |
-| `wait`              | `terminal` or `terminals[]`, `timeoutSeconds?` (default 600, capped; see below)                                                                                                         | `{settled, reason, status, stopReason, turn, reply, pendingPermissions, exit}`                                                                                                                                    |
+| `wait`              | `terminal` or `terminals[]`, `timeoutSeconds?` (default 120, capped; see below)                                                                                                         | `{settled, reason, status, statusMsg?, running?, waitingOn?, stopReason, turn, reply, pendingPermissions, exit, from?}`                                                                                           |
 | `read`              | `terminal`, `turns?` (default 1), `maxChars?` (default 16000)                                                                                                                           | `{terminal, text}`: the last turns (bridge) or the screen (`hc read`)                                                                                                                                             |
 | `cancel`            | `terminal`                                                                                                                                                                              | `null`                                                                                                                                                                                                            |
 | `kill`              | `terminal`, `graceful?` (default true)                                                                                                                                                  | `null`                                                                                                                                                                                                            |
@@ -1316,12 +1316,16 @@ In every mode, `list` gives a member of a live shepherd `shepherd` (the
 shepherd's terminal) and `via` (`child` or `adopted`).
 
 `wait` settles with `reason` `turn_end` (nothing running or queued after a
-turn), `idle` (never prompted), `permission` (parent mode; answer with
-`answer_permission`), `error`, `exit`, `message` (an hc-driven target: some
-terminal sent a message to the caller's own terminal; `from` names it), or
-`timeout` (`settled: false`; call again). With several terminals it returns
-when the first settles and reports the others' last known state. `reply` is
-the last turn's agent text, capped at 8000 characters.
+turn; on a shepherd, also when paused with no working members), `idle`
+(never prompted), `permission` (parent mode; answer with
+`answer_permission`), `error`, `exit`, `message` (a prompt or unpaused
+sibling shepherd event arrived on the caller's own terminal; `from` names
+the sender when known), or `timeout` (`settled: false`; call again — on a
+bridge, `running` plus optional `statusMsg` and `waitingOn` tell an active
+turn apart from a shepherd waiting between turns on working members). With
+several terminals it returns when the first settles and reports the
+others' last known state. `reply` is the last turn's agent text, capped at
+8000 characters.
 
 Codex passes an MCP child only an allow-list of variables, so the bridge
 sends the server `HC_TERMINAL_ID`, `HC_TERMINAL_SOCKET`, `HC_SCOPE`, `PATH`

@@ -276,6 +276,18 @@ describe("the CLI ops", () => {
     expect(
       formatWait({ ...base, settled: false, reason: "timeout", status: "working", reply: null }),
     ).toBe("-- lab/t3: timeout, status working, still running --");
+    expect(
+      formatWait({
+        ...base,
+        settled: false,
+        reason: "timeout",
+        status: "working",
+        statusMsg: "waiting on 1 agent",
+        running: false,
+        waitingOn: ["lab/t4"],
+        reply: null,
+      }),
+    ).toBe("-- lab/t3: timeout, status working (waiting on 1 agent), idle waiting --");
   });
 
   it("says a silent bridge did not answer, and exits", async () => {

@@ -743,4 +743,60 @@ describe("herdr-swarm mcp", () => {
       await capped.close().catch(() => undefined);
     }
   }, 30_000);
+
+  it("defaults MCP wait to 120 s when uncapped and wakes early on an inbound caller bridge prompt", async () => {
+    const { tools } = await client.listTools();
+    const waitTool = tools.find((t) => t.name === "wait")!;
+    expect(JSON.stringify(waitTool.inputSchema)).toContain("default 120");
+
+    const parentPort = fake.get("t1")!.labels["herdr.swarm.port"]!;
+    const slow = await fake.run(
+      ["sh", "-c", "FAKE_DELAY_MS=25000 exec herdr-swarm run fake"],
+      ["--no-notify", "--cwd", sb.work],
+      "t1",
+    );
+    const terminal = slow.address as string;
+    for (let i = 0; i < 100 && !fake.get(terminal)?.status; i++) await sleep(100);
+
+    const live = new Client({ name: "mcp-test-wakeup", version: "0.0.0" });
+    await live.connect(serverTransport({ HERDR_SWARM_PARENT_PORT: parentPort }));
+    try {
+      await live.callTool({
+        name: "prompt",
+        arguments: { terminal, text: "hold on" },
+      });
+      const getsBefore = fake.state.commands.filter(
+        (c) => c[0] === "get" && c[1] === terminal,
+      ).length;
+      const pending = live.callTool({
+        name: "wait",
+        arguments: { terminal, timeoutSeconds: 30 },
+      }) as Promise<ToolResult>;
+      // Wait until `mine` and `waitOne` have both queried hc and opened the bridge sockets.
+      for (
+        let i = 0;
+        i < 200 &&
+        fake.state.commands.filter((c) => c[0] === "get" && c[1] === terminal).length <
+          getsBefore + 2;
+        i++
+      ) {
+        await sleep(25);
+      }
+      await sleep(150);
+      await fake.cli(["send", "t1", "--", '<hc from="t88">reporting back</hc>']);
+      const woke = await pending;
+      expect(woke.isError).toBeFalsy();
+      expect(woke.structuredContent).toMatchObject({
+        terminal,
+        settled: true,
+        reason: "message",
+        from: "t88",
+      });
+    } finally {
+      await live
+        .callTool({ name: "kill", arguments: { terminal, graceful: false } })
+        .catch(() => undefined);
+      await live.close().catch(() => undefined);
+    }
+  }, 30_000);
 });

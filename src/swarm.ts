@@ -3,6 +3,7 @@
  * talking to them. Bridges (terminals labelled `herdr.swarm=acp`) are
  * driven over their control socket; every other terminal through hc.
  */
+import { readFileSync } from "node:fs";
 import path from "node:path";
 
 import type { Permissions } from "./bridge.ts";
@@ -12,6 +13,7 @@ import {
   connectBridge,
   resolveEndpoint,
   type BridgeClient,
+  type Endpoint,
   type NotificationListener,
 } from "./ctl.ts";
 import {
@@ -27,6 +29,7 @@ import {
 } from "./hc.ts";
 import { isShepherd, labelledShepherd, SHEPHERD_LABEL } from "./membership.ts";
 import type { Status } from "./osc.ts";
+import { tokenFile } from "./paths.ts";
 import { resolveAgent } from "./registry.ts";
 import {
   execTimeoutFor,
@@ -1300,6 +1303,12 @@ export interface WaitResult {
   exit: { code: number | null; reason: string | null } | null;
   /** `reason: "message"`: the terminal that sent a message to this process's own terminal. */
   from?: string;
+  /** The status report's message when set (for example a shepherd's `waiting on 1 agent`). */
+  statusMsg?: string;
+  /** A bridge's `State.running`: false on a shepherd between turns waiting on its members. */
+  running?: boolean;
+  /** An unsettled shepherd wait: the member terminals currently keeping it waiting (`working`). */
+  waitingOn?: string[];
 }
 
 export interface WaitOptions {
@@ -1323,12 +1332,13 @@ export async function wait(
   if (opts.signal?.aborted) stop.abort();
   else opts.signal?.addEventListener("abort", onAbort, { once: true });
   const timeoutMs = Math.max(0, timeoutSeconds) * 1000;
+  const callerWakeup = startCallerWakeup(new Set(terminals), stop.signal);
   let outcomes: PromiseSettledResult<WaitResult>[];
   try {
     outcomes = await Promise.allSettled(
       terminals.map(async (terminal) => {
         try {
-          return await waitOne(terminal, timeoutMs, stop.signal);
+          return await waitOne(terminal, timeoutMs, stop.signal, callerWakeup);
         } finally {
           // The first to settle, time out or fail ends the others: a rejection must
           // not leave them holding sockets or `hc wait` processes until the timeout.
@@ -1337,6 +1347,7 @@ export async function wait(
       }),
     );
   } finally {
+    callerWakeup.close();
     // The daemon waits many times on one per-task signal: a listener left
     // behind per wait would pile up there.
     opts.signal?.removeEventListener("abort", onAbort);
@@ -1351,10 +1362,131 @@ export async function wait(
   return results;
 }
 
+interface CallerMessage {
+  from?: string;
+}
+
+interface CallerWakeup {
+  readonly promise: Promise<CallerMessage | null>;
+  close(): void;
+}
+
+/**
+ * Watch the caller's own local bridge (when `HC_TERMINAL_ID` names one not in
+ * `waited`) for an inbound prompt or an unpaused sibling `<swarm-events>`
+ * report while `wait` blocks on a bridge target, mirroring `hc wait`'s
+ * `reason: "message"` wakeup so a blocked `wait` cannot starve a turn kick.
+ */
+function startCallerWakeup(waited: Set<string>, signal: AbortSignal): CallerWakeup {
+  const caller = whoami();
+  if (!caller || isRemote(caller) || waited.has(caller) || signal.aborted) {
+    return { promise: new Promise<CallerMessage | null>(() => undefined), close: () => undefined };
+  }
+  let client: BridgeClient | null = null;
+  let closed = false;
+  let settle: (msg: CallerMessage | null) => void = () => undefined;
+  const promise = new Promise<CallerMessage | null>((resolve) => {
+    settle = resolve;
+  });
+  const close = (): void => {
+    if (closed) return;
+    closed = true;
+    signal.removeEventListener("abort", close);
+    client?.end();
+    client = null;
+  };
+  signal.addEventListener("abort", close, { once: true });
+
+  void (async () => {
+    let endpoint: Endpoint | null = null;
+    const parentPort = Number(process.env.HERDR_SWARM_PARENT_PORT);
+    if (Number.isInteger(parentPort) && parentPort > 0) {
+      try {
+        endpoint = { port: parentPort, tokens: [readFileSync(tokenFile(caller), "utf8").trim()] };
+      } catch {
+        endpoint = null;
+      }
+    }
+    if (!endpoint) {
+      const info = await hcGet(caller).catch(() => null);
+      if (!info || info.state === "finished" || !isBridge(info)) return;
+      endpoint = await resolveEndpoint(caller, undefined, info).catch(() => null);
+    }
+    if (!endpoint || closed) return;
+    const inbox = new Inbox();
+    const connected = await connectBridge(endpoint, CLIENT_NAME, inbox.push, 3000).catch(
+      () => null,
+    );
+    if (!connected) return;
+    if (closed) {
+      connected.client.end();
+      return;
+    }
+    client = connected.client;
+    const initial = (connected.hello as Hello).state;
+    let queued = initial.queued;
+    const initialTurn = initial.turn;
+    let paused = initial.shepherd?.paused === true;
+
+    const handle = (method: string, params: unknown): void => {
+      if (closed) return;
+      const p = (params ?? {}) as Record<string, unknown>;
+      if (method === "shepherd.paused") {
+        paused = Boolean(p.paused);
+        return;
+      }
+      if (method === "queue") {
+        const next = Number(p.queued);
+        const grew = next > queued;
+        queued = next;
+        if (grew) {
+          const from = typeof p.from === "string" && p.from ? p.from : undefined;
+          settle(from ? { from } : {});
+          close();
+        }
+        return;
+      }
+      if (method === "turn.start") {
+        const turn = Number(p.turn);
+        const source = typeof p.source === "string" ? p.source : "";
+        const text = typeof p.text === "string" ? p.text : "";
+        if (turn <= initialTurn || source === "agent") return;
+        if (source === "event") {
+          const eventTerminals = [...text.matchAll(/<event\b[^>]*\bterminal="([^"]+)"/g)].map(
+            (m) => m[1]!,
+          );
+          const other = eventTerminals.find((t) => !waited.has(t));
+          if (!other) return;
+          settle({ from: other });
+          close();
+          return;
+        }
+        const from = /^<hc\b[^>]*\bfrom="([^"\s]+)"/.exec(text)?.[1];
+        settle(from ? { from } : {});
+        close();
+        return;
+      }
+      if (method === "shepherd.event" && !paused) {
+        const ev = (p.event ?? {}) as { terminal?: unknown; handled?: unknown };
+        const terminal = typeof ev.terminal === "string" ? ev.terminal : "";
+        if (!terminal || Boolean(ev.handled) || waited.has(terminal)) return;
+        settle({ from: terminal });
+        close();
+      }
+    };
+
+    for (const e of inbox.drain()) handle(e.method, e.params);
+    if (!closed) inbox.on(handle);
+  })();
+
+  return { promise, close };
+}
+
 async function waitOne(
   terminal: string,
   timeoutMs: number,
   signal: AbortSignal,
+  callerWakeup?: CallerWakeup,
 ): Promise<WaitResult> {
   const info = await hcGet(terminal);
   if (info.state === "finished") return exited(info);
@@ -1364,7 +1496,7 @@ async function waitOne(
     return result === NO_SWARM ? waitHc(info, timeoutMs, signal) : result;
   }
   try {
-    return await waitBridge(info, timeoutMs, signal);
+    return await waitBridge(info, timeoutMs, signal, callerWakeup);
   } catch (err) {
     // The bridge may have gone away between `hc get` and the connect.
     const now = await hcGet(terminal).catch(() => null);
@@ -1494,6 +1626,8 @@ interface BridgeModel {
   exit: { code: number | null; reason: string | null } | null;
   /** A shepherd reports `working` between its turns while its members work. */
   shepherd: boolean;
+  paused: boolean;
+  workingMembers: number;
 }
 
 interface Hello {
@@ -1511,6 +1645,8 @@ function modelFrom(state: State): BridgeModel {
     exit: null,
     // An older bridge has no such field.
     shepherd: state.shepherd != null,
+    paused: state.shepherd?.paused === true,
+    workingMembers: state.shepherd?.members.filter((m) => m.status === "working").length ?? 0,
   };
 }
 
@@ -1552,6 +1688,16 @@ function applyNotification(model: BridgeModel, method: string, params: unknown):
       // A shepherd's `working` may be its waiting report, with no turn behind it.
       if (model.status.state === "working" && !model.shepherd) model.running = true;
       return true;
+    case "shepherd.paused":
+      model.paused = Boolean(p.paused);
+      return true;
+    case "shepherd.members":
+      if (Array.isArray(p.members)) {
+        model.workingMembers = (p.members as { status?: unknown }[]).filter(
+          (m) => m.status === "working",
+        ).length;
+      }
+      return true;
     case "exit":
       model.exit = {
         code: typeof p.code === "number" ? p.code : null,
@@ -1572,8 +1718,10 @@ function settledReason(model: BridgeModel): WaitReason | null {
   if (model.status.state === "error") return "error";
   if (model.running || model.queued > 0) return null;
   // A shepherd whose turn ended stays `working` until its members are quiet and
-  // their events are delivered: only then has it settled.
-  if (model.shepherd && model.status.state === "working") return null;
+  // their events are delivered, unless delivery is paused with no member working.
+  if (model.shepherd && model.status.state === "working") {
+    if (!(model.paused && model.workingMembers === 0)) return null;
+  }
   return model.turn === 0 ? "idle" : "turn_end";
 }
 
@@ -1581,11 +1729,13 @@ async function waitBridge(
   info: HcTerminal,
   timeoutMs: number,
   signal: AbortSignal,
+  callerWakeup?: CallerWakeup,
 ): Promise<WaitResult> {
   return withBridge(info, async (client, hello, inbox) => {
     const first = hello.state;
     const model = modelFrom(first);
     let reason = settledReason(model);
+    let wokeFrom: string | undefined;
     // What arrived with the hello reply is newer than its snapshot (the bridge
     // broadcasts to a client only after answering its hello): fold it in first.
     for (const e of inbox.drain()) {
@@ -1594,7 +1744,10 @@ async function waitBridge(
     }
     if (reason === null) {
       reason = await new Promise<WaitReason | null>((resolve) => {
+        let done = false;
         const finish = (r: WaitReason | null): void => {
+          if (done) return;
+          done = true;
           clearTimeout(timer);
           inbox.on(null);
           signal.removeEventListener("abort", onAbort);
@@ -1607,6 +1760,13 @@ async function waitBridge(
           const r = settledReason(model);
           if (r) finish(r);
         });
+        if (callerWakeup) {
+          void callerWakeup.promise.then((msg) => {
+            if (!msg || done) return;
+            wokeFrom = msg.from;
+            finish("message");
+          });
+        }
         if (signal.aborted) finish(null);
         else signal.addEventListener("abort", onAbort, { once: true });
       });
@@ -1619,17 +1779,25 @@ async function waitBridge(
         /* the bridge went away; the hello snapshot is what we have */
       }
     }
+    const waitingOn =
+      reason === null && state.shepherd
+        ? state.shepherd.members.filter((m) => m.status === "working").map((m) => m.terminal)
+        : undefined;
     return {
       terminal: info.address,
       settled: reason !== null,
       reason: reason ?? "timeout",
       // The `status` report follows `turn.end`; the fresh snapshot has it.
       status: state.status.state,
+      ...(state.status.msg ? { statusMsg: state.status.msg } : {}),
+      running: state.running,
+      ...(waitingOn && waitingOn.length > 0 ? { waitingOn } : {}),
       stopReason: model.stopReason,
       turn: model.turn,
-      reply: capTail(agentText(state, model.turn), REPLY_CAP),
+      reply: reason === "message" ? null : capTail(agentText(state, model.turn), REPLY_CAP),
       pendingPermissions: model.pending,
       exit: model.exit,
+      ...(reason === "message" && wokeFrom ? { from: wokeFrom } : {}),
     };
   });
 }

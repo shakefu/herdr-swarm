@@ -31,7 +31,6 @@ import {
   answerPermission,
   cancel,
   DEFAULT_READ_CHARS,
-  DEFAULT_WAIT_SECONDS,
   getConfig,
   kill,
   listSwarm,
@@ -51,6 +50,8 @@ import { VERSION } from "./version.ts";
 import { errorMessage, printable } from "./util.ts";
 
 const SERVER_NAME = "herdr-swarm";
+/** Default check-in slice for an MCP `wait` when no timeout is passed. */
+export const DEFAULT_MCP_WAIT_SECONDS = 120;
 /** A capped `wait` answers this long before the agent's own tool timeout. */
 const TOOL_TIMEOUT_MARGIN_SECONDS = 10;
 const MIN_WAIT_CAP_SECONDS = 5;
@@ -408,7 +409,7 @@ export function createServer(instructions: string, opts: ServerOptions = {}): Mc
   const server = new McpServer({ name: SERVER_NAME, version: VERSION }, { instructions });
   const cap = opts.waitCap ?? null;
   const clampWait = (seconds: number): number => (cap === null ? seconds : Math.min(seconds, cap));
-  const defaultWait = clampWait(DEFAULT_WAIT_SECONDS);
+  const defaultWait = clampWait(DEFAULT_MCP_WAIT_SECONDS);
   const shepherd = opts.shepherd === true;
   const supervise = shepherd && opts.supervise === true;
   // The terminals this server started: in the caller's swarm whatever hc says of their parent.
@@ -548,7 +549,7 @@ export function createServer(instructions: string, opts: ServerOptions = {}): Mc
     {
       title: "Wait for a sub-agent",
       description:
-        "Block until a terminal settles: its turn ended with nothing queued (turn_end), it was never prompted (idle), a permission is pending (permission; answer with answer_permission), it reported an error, it exited, or (hc-driven terminals) some terminal sent a message to your own terminal (message, with from). settled: false means the timeout passed; call again. reply is the agent text of the last turn, capped; read gives more. With terminals, returns {results} when the first settles, with every terminal's last known state." +
+        "Block until a terminal settles: its turn ended with nothing queued (turn_end), it was never prompted (idle), a permission is pending (permission; answer with answer_permission), it reported an error, it exited, or a message or unpaused sibling shepherd event arrived on your own terminal (message, with from). settled: false means the timeout passed; call again (on a shepherd, running is false and statusMsg/waitingOn show which members it is waiting on). reply is the agent text of the last turn, capped; read gives more. With terminals, returns {results} when the first settles, with every terminal's last known state." +
         (cap === null
           ? ""
           : ` This server's wait is capped at ${cap} s (under your own tool-call timeout); call again to keep waiting.`),

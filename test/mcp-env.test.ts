@@ -31,6 +31,8 @@ const NOT_THE_SERVERS = new Set([
   "HERDR_SWARM_RIVER_PILOT_TITLE",
   "HERDR_SWARM_RIVER_PILOT_MODEL",
   "HERDR_SWARM_RIVER_PILOT_EFFORT",
+  // How long an idle-waiting shepherd waits on silent working members before a check-in note.
+  "HERDR_SWARM_SHEPHERD_WAIT_MS",
   // `ctl`, a person's command.
   "HERDR_SWARM_TOKEN",
   // A remote wait's slice: tests shorten it.
