@@ -281,7 +281,10 @@ thread or answers/dismisses another turn's or delegated child's item. It may
 dismiss only an unresolved question it observed for this session's own root
 request; an answered item is verified again rather than blindly dismissed. A
 native retirement refusal or timeout leaves the session retained for a later,
-idempotent close attempt. Already-retired threads are safe to close. Stdin
+idempotent close attempt. The adapter never requests `deleted` placement or
+directly deletes a thread. Native may discard a closable empty thread with no
+saved content as part of `thread move ... retired`; a nonempty conversation is
+retained. Already-retired threads are safe to close. Stdin
 closure and `SIGTERM` use this same bounded global cleanup, including rollback
 of a create whose result was interrupted. A late CLI result cannot answer a
 permission or publish a completion after shutdown has fenced the turn.
@@ -326,8 +329,9 @@ a timeout/handoff; without it the adapter reports the uncertain state rather
 than risking a duplicate prompt. Native mutations can race human work; an
 unverifiable result fails closed and leaves the native link for inspection.
 Close is not a force-stop: a running or unsafe-to-retire thread remains visible
-for native cleanup after the bounded attempt. River Pilot threads are not
-deleted.
+for native cleanup after the bounded attempt. Close requests retirement, never
+`thread move ... deleted`; native may discard only a closable thread with no
+saved content.
 
 Hermes Agent (`hermes`, 0.19 or later, from Nous Research) speaks ACP
 itself: the registry runs `hermes acp`. Its installer puts `hermes` in

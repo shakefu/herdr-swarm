@@ -880,7 +880,9 @@ export class RiverPilotAcp {
       // Sending is not proof of completion. The exact request is inspected
       // next and retried while it is still queued, within the same deadline.
       if (
-        /already being sent|not found|no queued|not queued|no message|no request/i.test(message)
+        /no longer queued|already being sent|not found|no queued|not queued|no message|no request/i.test(
+          message,
+        )
       ) {
         return;
       }
@@ -1647,14 +1649,9 @@ export class RiverPilotAcp {
       return "state does not explicitly clear blockedOnQuestion";
     if (state.pendingQuestion !== null) return "state still has a pending question";
     if (state.unresolvedWork !== false) return "state has unresolved children or outgoing work";
-    for (const key of [
-      "queued",
-      "requests",
-      "incomingRequests",
-      "outgoingRequests",
-      "pendingAnswers",
-      "peerInbox",
-    ]) {
+    // Native exposes requests and outgoingRequests here, but has no
+    // incomingRequests field. Do not require a fabricated graph projection.
+    for (const key of ["queued", "requests", "outgoingRequests", "pendingAnswers", "peerInbox"]) {
       if (!Array.isArray(state[key]) || state[key].length !== 0)
         return `${key} is not explicitly empty`;
     }
