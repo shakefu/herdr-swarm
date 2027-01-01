@@ -1,8 +1,9 @@
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { spawn, type ChildProcessByStdio } from "node:child_process";
+import { spawn, spawnSync, type ChildProcessByStdio } from "node:child_process";
 import { Readable, Writable } from "node:stream";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
@@ -228,7 +229,7 @@ function calls(): string[][] {
 function rawCalls(): {
   request: string;
   action?: Record<string, unknown>;
-  thread_id?: string;
+  threadId?: string;
   operation?: string;
   input?: Record<string, unknown>;
 }[] {
@@ -247,6 +248,34 @@ function option(option: RequestPermissionRequest, id: string): PermissionOption 
 }
 
 describe("river-pilot-acp", () => {
+  it("fake rejects snake_case or missing workflow thread ids", () => {
+    writeFileSync(scenarioFile, "{}");
+    for (const extra of [{ thread_id: randomUUID() }, {}]) {
+      const result = spawnSync(
+        process.execPath,
+        [
+          FAKE,
+          "call",
+          JSON.stringify({ request: "workflow", operation: "create", input: {}, ...extra }),
+          "--json",
+        ],
+        {
+          cwd: ROOT,
+          encoding: "utf8",
+          env: {
+            ...process.env,
+            HOME: dir,
+            HERDR_RIVER_CONFIG: path.join(dir, "no-daemon"),
+            FAKE_RIVER_PILOT_LOG: logs,
+            FAKE_RIVER_PILOT_SCENARIO: scenarioFile,
+          },
+        },
+      );
+      expect(result.status).toBe(64);
+      expect(result.stderr).toContain("threadId is required (camelCase, not thread_id)");
+    }
+  });
+
   it("routes separate argv arrays without a shell", () => {
     const bin = "/path with spaces/River Pilot";
     expect(
@@ -301,7 +330,8 @@ describe("river-pilot-acp", () => {
     const created = await c.session(cwd);
     expect(created.sessionId).toMatch(/^[0-9a-f-]{36}$/);
     const create = rawCalls().find((c) => c.operation === "create")!;
-    expect(create.thread_id).toBe(created.sessionId);
+    expect(create.threadId).toBe(created.sessionId);
+    expect(create).not.toHaveProperty("thread_id");
     expect(create.input).toEqual({ cwd, title: "herdr-swarm ACP session", newWorktree: false });
     expect(calls().filter((c) => c[0] === "thread" && c[1] === "send")).toEqual([]);
     expect(normalizeConfig(created.configOptions)).toEqual([

@@ -306,7 +306,8 @@ export class RiverPilotAcp {
       input.effort = this.cli.env.HERDR_SWARM_RIVER_PILOT_EFFORT;
     const created = await this.cli.call({
       request: "workflow",
-      thread_id: id,
+      // session::Request renames variant fields, not just variants, to camelCase.
+      threadId: id,
       operation: "create",
       input,
     });
