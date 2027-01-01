@@ -22,15 +22,17 @@
   draft, for the `command` tests.
 - `fake-river-pilot.ts`: a files-only fake River Pilot CLI. Its sandbox
   scenario scripts `call`, model listing, create, send/wait, answer, approve
-  and stop; argv and signal logs assert routing and cancellation. Workflow
-  create rejects the wrong wire spelling `thread_id` and requires `threadId`.
-  Short-lived invocations advance their cursors in the sandbox, never a real
-  daemon.
+  and delayed stop; argv, prompt-stdin, stop-completion and signal logs assert
+  routing and cancellation. Strict flag allowlists reject unsupported
+  send/wait options. Workflow create rejects the wrong wire spelling
+  `thread_id` and requires `threadId`. Short-lived invocations advance their
+  cursors in the sandbox, never a real daemon.
 - `river-pilot-acp.test.ts`: the real CLI subcommand under an ACP client:
-  idle thread creation in cwd, text replies and one-chunk updates, dynamic
-  config selections and updates, timeouts resumed by request id, failure
-  exit codes, approvals/questions, handoffs, paused queues, cancellation and
-  client-disconnect shutdown; `HERDR_SWARM_TEST_BUNDLE=1` checks the bundle.
+  idle thread creation in cwd, text replies and one-chunk updates, active-model
+  effort selections and updates, stdin-only prompts, timeouts resumed by
+  request id, failure exit codes, approvals/questions and safe bypass handoffs,
+  paused queues, delayed-stop cancellation races and client-disconnect
+  shutdown; `HERDR_SWARM_TEST_BUNDLE=1` checks the bundle.
 - `fake-hc.ts`: `startFakeHc`: an in-process fake herdr-core plus the `hc`
   shim it writes into the sandbox's `bin/`. Simulates terminals, labels,
   templates and machines (`--on`, `machine/tX`, `exec`, `file read`, `file write`,

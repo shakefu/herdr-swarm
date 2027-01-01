@@ -214,9 +214,13 @@ Node 24.16 or later, but not 25 (26.1 and later are fine), first on
 that runs herdr-swarm (unless the first `node` on `PATH` cannot start; see
 Install).
 
-River Pilot (`river-pilot-acp`) joins through its structured CLI. Start the
-River Pilot daemon and put its CLI on `PATH`; no extra herdr-swarm executable
-is needed. After installing herdr-swarm, use:
+River Pilot (`river-pilot-acp`) joins through its structured CLI. Install and
+start River Pilot, including its daemon, and put its CLI on `PATH`; no extra
+herdr-swarm executable is needed. `session/new` reports an actionable error if
+that CLI is missing. The registry's `listAgents` installation probe sees only
+the bundled herdr-swarm adapter, not this separate prerequisite, so discovery
+can list the adapter before River Pilot is installed. After installing
+herdr-swarm, use:
 
 ```sh
 herdr-swarm spawn river-pilot-acp --task "look at the login bug"
@@ -232,13 +236,22 @@ thread: it sends the first task when `session/prompt` arrives. Models come
 from River Pilot's `backend models`; the defaults are the ones the thread
 creation resolves. If the model listing fails, creation still uses River
 Pilot's default model and effort. You can choose explicitly with `run|spawn
---model` and `--effort` (the usual ACP config options).
+--model` and `--effort` (the usual ACP config options). Effort choices come
+from the active model's advertised list. Only a missing `efforts` metadata
+field falls back to `low`, `medium`, `high`, and `max`. A model change preserves a
+supported effort; otherwise it selects `medium` when offered, else the first
+advertised level. An explicitly empty list means that model takes no effort
+setting, so the existing value is preserved.
 
-A prompt uses `thread send --wait --json`. The adapter keeps the returned
-request id and resumes `thread wait` after a CLI timeout, rather than sending
-the prompt again. Each CLI wait lasts six hours by default; cancellation
-terminates the waiting CLI **and** calls `thread stop` on the remote thread.
-A disconnecting ACP client stops its remote turns too. Approvals become ACP
+A prompt uses `thread send <id> - --wait --json --timeout`, passing the text
+on stdin rather than in process arguments. Model and effort settings stay on
+workflow creation and `act set_model`; neither is a `send` or `wait` option.
+The adapter keeps the returned request id and resumes `thread wait` after a
+CLI timeout, rather than sending the prompt again. Each CLI wait lasts six
+hours by default; cancellation terminates the waiting CLI **and** calls
+`thread stop` on the remote thread. It waits for that shared stop operation
+before returning `cancelled` or permitting a follow-up prompt. A disconnecting
+ACP client stops its remote turns too. Approvals become ACP
 permission prompts. Allow and `allow_always` both issue a
 one-shot `approve`: there is no claim of a persistent River Pilot grant. Deny
 runs `approve --deny`. A single-selection question is sent as those exact
@@ -246,19 +259,21 @@ River Pilot option texts, preserving leading/trailing whitespace. Free-text
 and multiple-selection questions instead emit the question and a
 `river-pilot://thread/<id>?question=<questionId>` handoff, then keep waiting:
 answer them in River Pilot itself. Every question may also choose the explicit
-“Answer in River Pilot” handoff. Cancelling a permission stops the turn.
+“Answer in River Pilot” handoff. That handoff is its only `allow_*` permission
+option, so bypass mode cannot choose a substantive answer; approval bypass is
+unchanged. Cancelling a permission stops the turn and awaits the remote stop.
 
 The CLI executable and arguments are configurable without a shell:
 
-| Variable | Meaning |
-| --- | --- |
-| `HERDR_SWARM_RIVER_PILOT` | Executable (default `river-pilot`); a path may contain spaces |
-| `HERDR_SWARM_RIVER_PILOT_ARGS_JSON` | JSON argv prefix, e.g. `["daemon","cli"]` on a stock macOS installation |
-| `HERDR_SWARM_RIVER_PILOT_ARGS` | Simpler whitespace-split argv prefix alternative |
-| `HERDR_SWARM_RIVER_PILOT_MODEL`, `HERDR_SWARM_RIVER_PILOT_EFFORT` | Initial selections when the caller does not give them |
-| `HERDR_SWARM_RIVER_PILOT_TITLE` | New thread title (default `herdr-swarm ACP session`) |
-| `HERDR_SWARM_RIVER_PILOT_WAIT_SECS` | Timeout for each send/wait invocation (default `21600`) |
-| `HERDR_SWARM_RIVER_PILOT_COMMAND_TIMEOUT_MS` | Timeout for other CLI calls (default `60000`) |
+| Variable                                                          | Meaning                                                                 |
+| ----------------------------------------------------------------- | ----------------------------------------------------------------------- |
+| `HERDR_SWARM_RIVER_PILOT`                                         | Executable (default `river-pilot`); a path may contain spaces           |
+| `HERDR_SWARM_RIVER_PILOT_ARGS_JSON`                               | JSON argv prefix, e.g. `["daemon","cli"]` on a stock macOS installation |
+| `HERDR_SWARM_RIVER_PILOT_ARGS`                                    | Simpler whitespace-split argv prefix alternative                        |
+| `HERDR_SWARM_RIVER_PILOT_MODEL`, `HERDR_SWARM_RIVER_PILOT_EFFORT` | Initial selections when the caller does not give them                   |
+| `HERDR_SWARM_RIVER_PILOT_TITLE`                                   | New thread title (default `herdr-swarm ACP session`)                    |
+| `HERDR_SWARM_RIVER_PILOT_WAIT_SECS`                               | Timeout for each send/wait invocation (default `21600`)                 |
+| `HERDR_SWARM_RIVER_PILOT_COMMAND_TIMEOUT_MS`                      | Timeout for other CLI calls (default `60000`)                           |
 
 An `agents.json` entry can override `command`, `args`, or these `env` values,
 including for a machine-local launcher. The installed bundle avoids a second
@@ -315,10 +330,10 @@ A Z.AI GLM Coding Plan or a Xiaomi MiMo Token Plan is an OpenCode
 provider of its own, apart from the vendor's pay-as-you-go one, and the
 provider in the model id is what a session bills:
 
-| Plan                   | Provider id                                                              | Pay-as-you-go | Example                                                              |
-| ---------------------- | ------------------------------------------------------------------------ | ------------- | -------------------------------------------------------------------- |
-| Z.AI GLM Coding Plan   | `zai-coding-plan`                                                        | `zai`         | `herdr-swarm run opencode --model zai-coding-plan/glm-5.3-flash`       |
-| Xiaomi MiMo Token Plan | `xiaomi-token-plan-sgp` (Singapore), `-ams` (Europe), `-cn` (China)      | `xiaomi`      | `herdr-swarm run opencode --model xiaomi-token-plan-sgp/mimo-v2.6-flash` |
+| Plan                   | Provider id                                                         | Pay-as-you-go | Example                                                                  |
+| ---------------------- | ------------------------------------------------------------------- | ------------- | ------------------------------------------------------------------------ |
+| Z.AI GLM Coding Plan   | `zai-coding-plan`                                                   | `zai`         | `herdr-swarm run opencode --model zai-coding-plan/glm-5.3-flash`         |
+| Xiaomi MiMo Token Plan | `xiaomi-token-plan-sgp` (Singapore), `-ams` (Europe), `-cn` (China) | `xiaomi`      | `herdr-swarm run opencode --model xiaomi-token-plan-sgp/mimo-v2.6-flash` |
 
 Log in once with `opencode auth login`: pick the plan's provider (Z.AI
 Coding Plan; for Xiaomi, the region of the Base URL on your Token Plan
@@ -469,20 +484,20 @@ a new line.
 The bridge. Normally started by `spawn` or by the Herdr mod, inside a
 herdr-core terminal. What it does is under How it works.
 
-| Option                         | Meaning                                                   |
-| ------------------------------ | --------------------------------------------------------- |
+| Option                         | Meaning                                                                  |
+| ------------------------------ | ------------------------------------------------------------------------ |
 | `--cwd DIR`                    | Session working directory, which must exist (default: current directory) |
-| `--permissions bypass\|parent` | Permission policy, see Permissions (default `bypass`)     |
-| `--task TEXT`                  | Queue `TEXT` as the first prompt                          |
-| `--model VALUE`                | Run on this model, see Model and effort                   |
-| `--effort VALUE`               | Run at this effort, set after the model                   |
-| `--mode ID`                    | Switch the agent to this session mode after `session/new` |
-| `--name NAME`                  | A display name, recorded by the caller                    |
-| `--no-swarm-tools`             | Do not inject the `herdr-swarm` MCP server                |
-| `--shepherd`                   | Shepherd mode, see below                                  |
-| `--gsd`                        | With `--shepherd`: GSD suggestions, see below             |
-| `--golden`                     | With `--gsd`: act on them without the agent, see below    |
-| `--triage SPEC`                | With `--golden`: a classifier that may veto, see below    |
+| `--permissions bypass\|parent` | Permission policy, see Permissions (default `bypass`)                    |
+| `--task TEXT`                  | Queue `TEXT` as the first prompt                                         |
+| `--model VALUE`                | Run on this model, see Model and effort                                  |
+| `--effort VALUE`               | Run at this effort, set after the model                                  |
+| `--mode ID`                    | Switch the agent to this session mode after `session/new`                |
+| `--name NAME`                  | A display name, recorded by the caller                                   |
+| `--no-swarm-tools`             | Do not inject the `herdr-swarm` MCP server                               |
+| `--shepherd`                   | Shepherd mode, see below                                                 |
+| `--gsd`                        | With `--shepherd`: GSD suggestions, see below                            |
+| `--golden`                     | With `--gsd`: act on them without the agent, see below                   |
+| `--triage SPEC`                | With `--golden`: a classifier that may veto, see below                   |
 
 With `--shepherd` the bridge watches its members: the terminals started
 under it, plus those labelled `herdr.swarm.shepherd=<its address>`. What
@@ -659,21 +674,21 @@ Methods: `state`, `prompt`, `cancel`, `answer_permission`, `set_mode`,
 Start a bridge in a new herdr-core terminal with `hc run --bg --json` and
 print hc's JSON (the new terminal address).
 
-| Option                   | Meaning                                        |
-| ------------------------ | ---------------------------------------------- |
-| `--task TEXT`            | First prompt                                   |
+| Option                   | Meaning                                          |
+| ------------------------ | ------------------------------------------------ |
+| `--task TEXT`            | First prompt                                     |
 | `--cwd DIR`              | Working directory; on this machine it must exist |
-| `--permissions MODE`     | `bypass` or `parent`                           |
-| `--space ID`, `--tab ID` | Herdr labels so the window adopts the terminal |
-| `--on MACHINE`           | Run on another hc machine                      |
-| `--name NAME`            | hc terminal name                               |
-| `--model VALUE`          | The agent's model, see Model and effort        |
-| `--effort VALUE`         | The agent's effort (thought level)             |
-| `--shepherd`             | Start the bridge in shepherd mode (see `run`)  |
-| `--gsd`                  | With `--shepherd`: GSD suggestions (see `run`) |
-| `--golden`               | With `--gsd`: golden mode (see `run`)          |
-| `--triage SPEC`          | With `--golden`: the veto's backend (see `run`) |
-| `--template NAME`        | Run this role template on `<agent>`, see below |
+| `--permissions MODE`     | `bypass` or `parent`                             |
+| `--space ID`, `--tab ID` | Herdr labels so the window adopts the terminal   |
+| `--on MACHINE`           | Run on another hc machine                        |
+| `--name NAME`            | hc terminal name                                 |
+| `--model VALUE`          | The agent's model, see Model and effort          |
+| `--effort VALUE`         | The agent's effort (thought level)               |
+| `--shepherd`             | Start the bridge in shepherd mode (see `run`)    |
+| `--gsd`                  | With `--shepherd`: GSD suggestions (see `run`)   |
+| `--golden`               | With `--gsd`: golden mode (see `run`)            |
+| `--triage SPEC`          | With `--golden`: the veto's backend (see `run`)  |
+| `--template NAME`        | Run this role template on `<agent>`, see below   |
 
 `--template NAME` runs a role template (see Templates) on the agent you
 name, not on the one in the template's `command`:
@@ -911,7 +926,12 @@ most 8 at a time (one more is closed at once). It prints one JSON line
 when it listens:
 
 ```json
-{ "tunnel": "lab/t7", "port": 51234, "tokenFile": "/Users/me/.herdr/swarm/t12.token", "terminal": "t12" }
+{
+  "tunnel": "lab/t7",
+  "port": 51234,
+  "tokenFile": "/Users/me/.herdr/swarm/t12.token",
+  "terminal": "t12"
+}
 ```
 
 In an hc terminal it labels that terminal `herdr.swarm.tunnel=lab/t7`
@@ -1080,26 +1100,26 @@ instructions are kept short (the agent's terminal, the workflow, the
 scope, "call `guide` first"), because clients cut them or do not show
 them to the agent at all.
 
-| Tool                | Input                                                                                                                       | Result                                                                                                    |
-| ------------------- | --------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
-| `spawn`             | `agent` or `template`, `task?`, `name?`, `cwd?`, `permissions?`, `model?`, `effort?`, `level?` (with `avoid?`, `strict?`, `fast?`, `resellers?`), `show?`, `notify?`, `outlive?`, `on?` | `{terminal, agent, name, parent, cwd, permissions, model?, effort?, template?, firstMessage?, picked?, warnings?}`; returns at once; `picked` (with `level`) is a `pick_models` pick plus its `level` |
-| `pick_models`       | `level`, `count?`, `avoid?`, `strict?`, `fast?`, `resellers?`, `agent?` | `{level, picks: [{agent, model, effort, key, name, lab, measuredAt, ability, error, cost, weighedCost, costGuessed, costBasis}], short, avoidIgnored, alikeRepeated, avoidUnknown, outOfTokens?}`; starts nothing |
-| `prompt`            | `terminal`, `text`                                                                                                          | `{turn}` (bridge) or hc's `{started, status, turn}`                                                       |
-| `wait`              | `terminal` or `terminals[]`, `timeoutSeconds?` (default 600, capped; see below)                                             | `{settled, reason, status, stopReason, turn, reply, pendingPermissions, exit}`                            |
-| `read`              | `terminal`, `turns?` (default 1), `maxChars?` (default 16000)                                                               | `{terminal, text}`: the last turns (bridge) or the screen (`hc read`)                                     |
-| `cancel`            | `terminal`                                                                                                                  | `null`                                                                                                    |
-| `kill`              | `terminal`, `graceful?` (default true)                                                                                      | `null`                                                                                                    |
-| `list`              | `all?`                                                                                                                      | `{terminals: [{terminal, agent, name, parent, status, permissions, cwd, state, machine, driver, depth}]}` |
-| `answer_permission` | `terminal`, `requestId`, `optionId`                                                                                         | `null`                                                                                                    |
-| `set_config`        | `terminal`, `option?` (`model`, `effort` or an option id), `value?`                                                         | `{terminal, config: [{id, name, category, type, current, options}]}`; reads without `value`; bridges only |
-| `keys`              | `terminal`, `keys[]` (hc key names, in order)                                                                               | `{terminal, keys, status, turn, screen}`; own swarm only, no bridges; see below                           |
-| `answer_menu`       | `terminal`, `dryRun?`                                                                                                       | `{terminal, answered, picks, stopped?, reason?, trace, screen}`; `keys` scope; see below                  |
-| `command`           | `terminal`, `command` (one line, `/` or `$` first)                                                                          | `{terminal, command, sent, started, suggestion?, status, turn}`; `keys` scope; see below                  |
-| `guide`             | none                                                                                                                        | `{guide}`: the rules for these tools (a shepherd's too) and what can be spawned now                         |
-| `remotes`           | none                                                                                                                        | `{remotes: [{name, url, header, token, card?: {name, description, version, skills}, error?}]}`            |
-| `delegate`          | `remote` (name or URL), `text`, `contextId?`, `taskId?`, `timeoutSeconds?`                                                  | `{remote, taskId, contextId, state, settled, reply, message?}`                                            |
-| `delegate_wait`     | `remote`, `taskId`, `timeoutSeconds?`                                                                                       | same as `delegate`                                                                                        |
-| `delegate_cancel`   | `remote`, `taskId`                                                                                                          | `{remote, taskId, state}`                                                                                 |
+| Tool                | Input                                                                                                                                                                                   | Result                                                                                                                                                                                                            |
+| ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `spawn`             | `agent` or `template`, `task?`, `name?`, `cwd?`, `permissions?`, `model?`, `effort?`, `level?` (with `avoid?`, `strict?`, `fast?`, `resellers?`), `show?`, `notify?`, `outlive?`, `on?` | `{terminal, agent, name, parent, cwd, permissions, model?, effort?, template?, firstMessage?, picked?, warnings?}`; returns at once; `picked` (with `level`) is a `pick_models` pick plus its `level`             |
+| `pick_models`       | `level`, `count?`, `avoid?`, `strict?`, `fast?`, `resellers?`, `agent?`                                                                                                                 | `{level, picks: [{agent, model, effort, key, name, lab, measuredAt, ability, error, cost, weighedCost, costGuessed, costBasis}], short, avoidIgnored, alikeRepeated, avoidUnknown, outOfTokens?}`; starts nothing |
+| `prompt`            | `terminal`, `text`                                                                                                                                                                      | `{turn}` (bridge) or hc's `{started, status, turn}`                                                                                                                                                               |
+| `wait`              | `terminal` or `terminals[]`, `timeoutSeconds?` (default 600, capped; see below)                                                                                                         | `{settled, reason, status, stopReason, turn, reply, pendingPermissions, exit}`                                                                                                                                    |
+| `read`              | `terminal`, `turns?` (default 1), `maxChars?` (default 16000)                                                                                                                           | `{terminal, text}`: the last turns (bridge) or the screen (`hc read`)                                                                                                                                             |
+| `cancel`            | `terminal`                                                                                                                                                                              | `null`                                                                                                                                                                                                            |
+| `kill`              | `terminal`, `graceful?` (default true)                                                                                                                                                  | `null`                                                                                                                                                                                                            |
+| `list`              | `all?`                                                                                                                                                                                  | `{terminals: [{terminal, agent, name, parent, status, permissions, cwd, state, machine, driver, depth}]}`                                                                                                         |
+| `answer_permission` | `terminal`, `requestId`, `optionId`                                                                                                                                                     | `null`                                                                                                                                                                                                            |
+| `set_config`        | `terminal`, `option?` (`model`, `effort` or an option id), `value?`                                                                                                                     | `{terminal, config: [{id, name, category, type, current, options}]}`; reads without `value`; bridges only                                                                                                         |
+| `keys`              | `terminal`, `keys[]` (hc key names, in order)                                                                                                                                           | `{terminal, keys, status, turn, screen}`; own swarm only, no bridges; see below                                                                                                                                   |
+| `answer_menu`       | `terminal`, `dryRun?`                                                                                                                                                                   | `{terminal, answered, picks, stopped?, reason?, trace, screen}`; `keys` scope; see below                                                                                                                          |
+| `command`           | `terminal`, `command` (one line, `/` or `$` first)                                                                                                                                      | `{terminal, command, sent, started, suggestion?, status, turn}`; `keys` scope; see below                                                                                                                          |
+| `guide`             | none                                                                                                                                                                                    | `{guide}`: the rules for these tools (a shepherd's too) and what can be spawned now                                                                                                                               |
+| `remotes`           | none                                                                                                                                                                                    | `{remotes: [{name, url, header, token, card?: {name, description, version, skills}, error?}]}`                                                                                                                    |
+| `delegate`          | `remote` (name or URL), `text`, `contextId?`, `taskId?`, `timeoutSeconds?`                                                                                                              | `{remote, taskId, contextId, state, settled, reply, message?}`                                                                                                                                                    |
+| `delegate_wait`     | `remote`, `taskId`, `timeoutSeconds?`                                                                                                                                                   | same as `delegate`                                                                                                                                                                                                |
+| `delegate_cancel`   | `remote`, `taskId`                                                                                                                                                                      | `{remote, taskId, state}`                                                                                                                                                                                         |
 
 `spawn` starts `hc run --bg --json --no-notify` from the agent's own
 terminal (`HC_TERMINAL_ID`), so children get it as `parent` and end with it
@@ -1129,10 +1149,10 @@ mode, which the bridge switches on with `HERDR_SWARM_SHEPHERD=1`:
   wins, and a template's own command decides for a template.
 - Two more tools:
 
-  | Tool      | Input      | Result                                                                                  |
-  | --------- | ---------- | --------------------------------------------------------------------------------------- |
+  | Tool      | Input      | Result                                                                                                                                                                  |
+  | --------- | ---------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
   | `adopt`   | `terminal` | the member, `{terminal, name, agent, kind, via, status, msg, turn}`, with `sharedCheckout` (terminals) when other members work in the same checkout; refusals as errors |
-  | `release` | `terminal` | `null`                                                                                  |
+  | `release` | `terminal` | `null`                                                                                                                                                                  |
 
   They ask the agent's own bridge, like `herdr-swarm adopt|release`.
 

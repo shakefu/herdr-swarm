@@ -1761,7 +1761,7 @@ function permissionTitle(toolCall: RequestPermissionRequest["toolCall"]): string
 }
 
 /** Bypass picks `allow_always`, else `allow_once`; with no allow option the request is cancelled. */
-function pickBypassOption(options: PermissionOption[]): PermissionOption | undefined {
+export function pickBypassOption(options: PermissionOption[]): PermissionOption | undefined {
   return (
     options.find((o) => o.kind === "allow_always") ?? options.find((o) => o.kind === "allow_once")
   );
