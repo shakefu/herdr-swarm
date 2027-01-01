@@ -42,7 +42,7 @@ const DEFAULT = "__river_pilot_default__";
 const EFFORTS = ["low", "medium", "high", "max"];
 
 type Json = Record<string, unknown>;
-type Model = { id: string; name: string; efforts: string[] };
+type Model = { id: string; name: string; efforts?: string[] };
 type Result = {
   code: number | null;
   signal: NodeJS.Signals | null;
@@ -123,15 +123,19 @@ class RiverPilotCli {
     this.waitSecs = number(env[RIVER_PILOT_WAIT_SECS], DEFAULT_WAIT_SECS, RIVER_PILOT_WAIT_SECS);
   }
 
-  /** No shell, no inherited stdin, and a finite process-kill wait. */
-  run(args: string[], wait: boolean): { child: ChildProcess; result: Promise<Result> } {
+  /** No shell; only an explicit message gets a pipe, and the adapter's cwd is inherited. */
+  run(
+    args: string[],
+    wait: boolean,
+    input?: string,
+  ): { child: ChildProcess; result: Promise<Result> } {
     const cli = [...this.base.args, ...args];
     const child = spawn(this.base.bin, cli, {
-      cwd: this.env.PWD,
       env: this.env,
-      stdio: ["ignore", "pipe", "pipe"],
+      stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
       windowsHide: true,
     });
+    child.stdin?.end(input);
     let stdout = "";
     let stderr = "";
     child.stdout!.setEncoding("utf8");
@@ -157,7 +161,12 @@ class RiverPilotCli {
       );
       timer.unref();
       child.once("error", (cause) => {
-        error ??= new Error(`could not launch ${this.base.bin}: ${cause.message}`);
+        const missing = (cause as NodeJS.ErrnoException).code === "ENOENT";
+        error ??= acpError(
+          missing
+            ? `River Pilot CLI "${this.base.bin}" was not found. Install River Pilot and put its CLI on PATH, or set ${RIVER_PILOT_COMMAND} to the executable. ${cause.message}`
+            : `could not launch ${this.base.bin}: ${cause.message}`,
+        );
       });
       child.once("close", (code, signal) => {
         clearTimeout(timer);
@@ -211,6 +220,12 @@ function json(stdout: string, args: string): Json {
   }
 }
 
+function modelEfforts(session: Pick<Session, "models">, model: string): string[] {
+  const advertised = session.models.find((m) => m.id === model)?.efforts;
+  // An absent field, unlike an advertised list, provides no model metadata.
+  return advertised ?? EFFORTS;
+}
+
 function config(session: Pick<Session, "model" | "effort" | "models">): SessionConfigOption[] {
   const values = session.models.map((m) => ({ value: m.id, name: m.name }));
   if (!session.models.some((m) => m.id === session.model))
@@ -218,7 +233,7 @@ function config(session: Pick<Session, "model" | "effort" | "models">): SessionC
       value: session.model,
       name: session.model === DEFAULT ? "River Pilot default" : session.model,
     });
-  const efforts = new Set([...EFFORTS, ...session.models.flatMap((m) => m.efforts)]);
+  const efforts = new Set(modelEfforts(session, session.model));
   const effortOptions = [...efforts].map((value) => ({ value, name: value }));
   if (!efforts.has(session.effort))
     effortOptions.push({
@@ -254,7 +269,7 @@ function choices(value: unknown): Model[] {
       name: text(m.model) ?? text(m.name) ?? (m.id as string),
       efforts: Array.isArray(m.efforts)
         ? m.efforts.filter((e): e is string => typeof e === "string")
-        : [],
+        : undefined,
     }))
     .filter((m) => m.id);
 }
@@ -365,7 +380,14 @@ export class RiverPilotAcp {
         "Change model or effort after the current turn.",
       );
     const model = params.configId === "model" ? params.value : session.model;
-    const effort = params.configId === "effort" ? params.value : session.effort;
+    let effort = params.configId === "effort" ? params.value : session.effort;
+    if (params.configId === "model") {
+      const efforts = modelEfforts(session, model);
+      // Like River Pilot's model picker, an explicitly empty list leaves the
+      // effort alone: that model takes no effort setting.
+      if (!efforts.includes(effort) && efforts.length > 0)
+        effort = efforts.includes("medium") ? "medium" : efforts[0]!;
+    }
     await this.cli.call({
       request: "act",
       action: { action: "set_model", id: session.id, model, effort, window: 0 },
@@ -432,25 +454,30 @@ export class RiverPilotAcp {
       "thread",
       "send",
       session.id,
-      message,
+      "-",
       "--wait",
       "--json",
       "--timeout",
       String(Math.ceil(this.cli.waitSecs)),
     ];
-    if (session.model !== DEFAULT) args.push("--model", session.model);
-    if (session.effort !== DEFAULT) args.push("--effort", session.effort);
-    return this.waitTurn(client, session, args);
+    return this.waitTurn(client, session, args, message);
   }
 
   async waitTurn(
     client: AgentContext,
     session: Session,
     sendArgs: string[],
+    message: string,
   ): Promise<PromptResponse> {
     let child: ChildProcess | undefined;
     let cancelled = false;
     let stopping: Promise<void> | undefined;
+    const cancelledResult = async (): Promise<PromptResponse> => {
+      // A cancelled ACP response and a follow-up prompt must never overtake
+      // the remote stop, regardless of which local operation observed it.
+      await stopping;
+      return { stopReason: "cancelled" };
+    };
     const cancel = (): Promise<void> => {
       cancelled = true;
       child?.kill("SIGTERM");
@@ -462,21 +489,21 @@ export class RiverPilotAcp {
       let args = sendArgs;
       let requestId: string | undefined;
       for (;;) {
-        if (cancelled) return { stopReason: "cancelled" };
-        const invocation = this.cli.run(args, true);
+        if (cancelled) return cancelledResult();
+        const invocation = this.cli.run(args, true, args[1] === "send" ? message : undefined);
         child = invocation.child;
         let result: Result;
         try {
           result = await invocation.result;
         } catch (error) {
-          if (cancelled) return { stopReason: "cancelled" };
+          if (cancelled) return cancelledResult();
           throw acpError(
             `${(error as Error).message}; thread ${session.id}${requestId ? ` request ${requestId}` : ""} may still be running. Check ${this.handoffUrl(session.id)}.`,
           );
         } finally {
           child = undefined;
         }
-        if (cancelled) return { stopReason: "cancelled" };
+        if (cancelled) return cancelledResult();
         // Failure codes need no JSON to get their documented, useful diagnosis.
         if (result.code === 69)
           throw acpError(
@@ -538,7 +565,7 @@ export class RiverPilotAcp {
               "The thread's queue is paused or needs a human",
             requestId,
           );
-        if (cancelled) return { stopReason: "cancelled" };
+        if (cancelled) return cancelledResult();
         if (!proceed) {
           await this.stop(session);
           return { stopReason: "cancelled" };
@@ -664,12 +691,14 @@ export class RiverPilotAcp {
     const opts: PermissionOption[] = options.map((value, n) => ({
       optionId: `option-${n}`,
       name: value,
-      kind: "allow_once",
+      // Generic bypass picks the first allow option, which must be the safe
+      // handoff below, never a substantive answer to a question.
+      kind: "reject_once",
     }));
     opts.push({
       optionId: "defer",
       name: "Answer in River Pilot (free text)",
-      kind: "reject_once",
+      kind: "allow_once",
     });
     const recommended = Array.isArray(question.recommendation)
       ? question.recommendation.join(", ")

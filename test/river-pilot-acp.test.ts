@@ -23,6 +23,7 @@ import {
 
 import { normalizeConfig } from "../src/state.ts";
 import { BUILTIN } from "../src/registry.ts";
+import { pickBypassOption } from "../src/bridge.ts";
 import {
   parseRiverPilotJson,
   RiverPilotAcp,
@@ -44,6 +45,7 @@ type Scenario = {
   create?: Record<string, unknown>;
   setConfig?: Step[];
   launcherPrefix?: boolean;
+  stopDelayMs?: number;
 };
 
 const fixture = (code: number, status: Record<string, unknown>): Step => ({ code, status });
@@ -237,6 +239,20 @@ function rawCalls(): {
     .filter((c) => c[0] === "call")
     .map((c) => JSON.parse(c[1]!));
 }
+function stdinPrompts(): string[] {
+  const file = `${logs}.stdin`;
+  if (!existsSync(file)) return [];
+  return readFileSync(file, "utf8")
+    .trim()
+    .split("\n")
+    .filter(Boolean)
+    .map((row) => JSON.parse(row) as string);
+}
+function stopCompletions(): string[] {
+  const file = `${logs}.stops`;
+  if (!existsSync(file)) return [];
+  return readFileSync(file, "utf8").trim().split("\n").filter(Boolean);
+}
 async function until(check: () => boolean, message: string): Promise<void> {
   await expect.poll(check, { timeout: 2000, interval: 10, message }).toBe(true);
 }
@@ -273,6 +289,32 @@ describe("river-pilot-acp", () => {
       );
       expect(result.status).toBe(64);
       expect(result.stderr).toContain("threadId is required (camelCase, not thread_id)");
+    }
+  });
+
+  it.each(["--model", "--effort"])("the fake rejects unsupported send/wait %s flags", (flag) => {
+    writeFileSync(scenarioFile, "{}");
+    for (const command of [
+      ["send", "thread-1", "-", "--wait"],
+      ["wait", "thread-1", "request-1"],
+    ]) {
+      const result = spawnSync(
+        process.execPath,
+        [FAKE, "thread", ...command, flag, "medium", "--json"],
+        {
+          cwd: ROOT,
+          encoding: "utf8",
+          env: {
+            ...process.env,
+            HOME: dir,
+            HERDR_RIVER_CONFIG: path.join(dir, "no-daemon"),
+            FAKE_RIVER_PILOT_LOG: logs,
+            FAKE_RIVER_PILOT_SCENARIO: scenarioFile,
+          },
+        },
+      );
+      expect(result.status).toBe(64);
+      expect(result.stderr).toContain(`unsupported or repeated argument ${flag}`);
     }
   });
 
@@ -356,7 +398,6 @@ describe("river-pilot-acp", () => {
           { value: "low", name: "low" },
           { value: "medium", name: "medium" },
           { value: "high", name: "high" },
-          { value: "max", name: "max" },
         ],
       },
     ]);
@@ -382,6 +423,22 @@ describe("river-pilot-acp", () => {
     expect(argv.every((c) => c.slice(0, 2).join(" ") === "daemon cli")).toBe(true);
   });
 
+  it("inherits the adapter cwd for a relative CLI launcher instead of stale PWD", async () => {
+    const c = await open(
+      {},
+      { HERDR_SWARM_RIVER_PILOT: path.relative(ROOT, process.execPath), PWD: dir },
+    );
+    const { sessionId } = await c.session();
+    expect(sessionId).toMatch(/^[0-9a-f-]{36}$/);
+  });
+
+  it("makes a missing CLI executable actionable during session creation", async () => {
+    const c = await open({}, { HERDR_SWARM_RIVER_PILOT: path.join(dir, "not-installed") });
+    await expect(c.session()).rejects.toThrow(
+      /River Pilot CLI .* was not found.*HERDR_SWARM_RIVER_PILOT/s,
+    );
+  });
+
   it("joins text blocks, returns the reply as one update, and resumes a timed-out request", async () => {
     const c = await open({
       sends: [fixture(3, { state: "running", outcome: "pending" }), done("part two")],
@@ -395,19 +452,9 @@ describe("river-pilot-acp", () => {
       ]),
     ).toEqual({ stopReason: "end_turn" });
     const send = calls().find((c) => c[0] === "thread" && c[1] === "send")!;
-    expect(send.slice(2, 4)).toEqual([sessionId, "hello\nworld"]);
-    expect(send).toContain("--json");
-    expect(send).toContain("--wait");
-    expect(send).toEqual(
-      expect.arrayContaining([
-        "--model",
-        "river/test/model-1",
-        "--effort",
-        "medium",
-        "--timeout",
-        "1",
-      ]),
-    );
+    expect(send).toEqual(["thread", "send", sessionId, "-", "--wait", "--json", "--timeout", "1"]);
+    expect(stdinPrompts()).toEqual(["hello\nworld"]);
+    expect(calls().flat()).not.toContain("hello\nworld");
     expect(calls().filter((c) => c[0] === "thread" && c[1] === "send")).toHaveLength(1);
     expect(
       calls()
@@ -419,6 +466,7 @@ describe("river-pilot-acp", () => {
       stopReason: "end_turn",
     });
     expect(c.texts()).toContain("part two");
+    expect(stdinPrompts()).toEqual(["hello\nworld", "next"]);
   });
 
   it("reports exit 1 with the outcome and reply", async () => {
@@ -491,7 +539,28 @@ describe("river-pilot-acp", () => {
     expect(calls().filter((c) => c[0] === "answer")).toEqual([
       ["answer", sessionId, "--question", "q1", "--choose", " Blue with spaces ", "--json"],
     ]);
+    expect(c.permissions[0]?.options.map((o) => [o.name, o.kind])).toEqual([
+      ["Green", "reject_once"],
+      [" Blue with spaces ", "reject_once"],
+      ["Answer in River Pilot (free text)", "allow_once"],
+    ]);
     expect(c.texts()).toBe("Question answered");
+  });
+
+  it("bypass permission selection defers questions instead of choosing an answer", async () => {
+    const c = await open({
+      sends: [question("q1", ["Green", "Blue"])],
+      waits: [done("A human answered elsewhere")],
+    });
+    const { sessionId } = await c.session();
+    c.picker = (request) => pickBypassOption(request.options)?.optionId;
+    expect(await c.prompt(sessionId)).toEqual({ stopReason: "end_turn" });
+    expect(c.permissions).toHaveLength(1);
+    expect(option(c.permissions[0]!, "defer").kind).toBe("allow_once");
+    expect(c.permissions[0]?.options.filter((o) => o.kind.startsWith("allow_"))).toHaveLength(1);
+    expect(calls().filter((c) => c[0] === "answer")).toEqual([]);
+    expect(c.texts()).toContain(`river-pilot://thread/${sessionId}?question=q1`);
+    expect(c.texts()).toContain("A human answered elsewhere");
   });
 
   it.each([
@@ -537,17 +606,21 @@ describe("river-pilot-acp", () => {
   });
 
   it("stops the remote turn when a permission request is cancelled", async () => {
-    const c = await open({ sends: [approval("a1")] });
+    const c = await open({ sends: [approval("a1")], stopDelayMs: 100 });
     const { sessionId } = await c.session();
     expect(await c.prompt(sessionId)).toEqual({ stopReason: "cancelled" });
     expect(calls().filter((c) => c[0] === "thread" && c[1] === "stop")).toEqual([
       ["thread", "stop", sessionId, "--json"],
     ]);
+    expect(stopCompletions()).toEqual([sessionId]);
     expect(calls().filter((c) => c[0] === "approve")).toEqual([]);
   });
 
-  it("session/cancel kills the waiting CLI and stops the remote thread", async () => {
-    const c = await open({ sends: [{ ...done(), delayMs: 5000 }] });
+  it("session/cancel kills the waiting CLI, awaits stop, and admits a follow-up", async () => {
+    const c = await open({
+      sends: [{ ...done(), delayMs: 5000 }, done("Follow-up completed")],
+      stopDelayMs: 150,
+    });
     const { sessionId } = await c.session();
     const prompt = c.prompt(sessionId);
     await until(
@@ -555,17 +628,23 @@ describe("river-pilot-acp", () => {
       "the fake send starts",
     );
     c.connection.agent.notify(methods.agent.session.cancel, { sessionId });
-    expect(await prompt).toEqual({ stopReason: "cancelled" });
     await until(
       () => calls().some((c) => c[0] === "thread" && c[1] === "stop"),
       "the daemon receives stop",
     );
+    expect(await prompt).toEqual({ stopReason: "cancelled" });
     expect(calls().filter((c) => c[0] === "thread" && c[1] === "stop")).toEqual([
       ["thread", "stop", sessionId, "--json"],
     ]);
+    expect(stopCompletions()).toEqual([sessionId]);
     await until(() => existsSync(`${logs}.signals`), "the waiting child receives SIGTERM");
     expect(readFileSync(`${logs}.signals`, "utf8")).toBe("SIGTERM\n");
     expect(c.texts()).toBe("");
+    expect(await c.prompt(sessionId, [{ type: "text", text: "follow-up" }])).toEqual({
+      stopReason: "end_turn",
+    });
+    expect(stdinPrompts()).toEqual(["Please do the task", "follow-up"]);
+    expect(c.texts()).toBe("Follow-up completed");
   });
 
   it("stops its threads when the ACP client disconnects without cancel", async () => {
@@ -587,16 +666,40 @@ describe("river-pilot-acp", () => {
     await prompt;
   });
 
-  it("changes model and effort through act set_model, preserving the other setting", async () => {
-    const c = await open();
+  it("changes model and effort through act set_model with each model's advertised efforts", async () => {
+    const c = await open({
+      models: {
+        models: [
+          { id: "river/test/model-1", model: "Test one", efforts: ["low", "medium", "high"] },
+          { id: "river/test/model-2", model: "Test two", efforts: ["high", "max"] },
+          { id: "river/test/model-3", model: "No effort metadata" },
+        ],
+      },
+    });
     const { sessionId } = await c.session();
-    expect(
-      (await c.setConfig(sessionId, "model", "river/test/model-2")).configOptions?.[0]
-        ?.currentValue,
-    ).toBe("river/test/model-2");
+    await expect(c.setConfig(sessionId, "effort", "max")).rejects.toThrow(/Unknown value/);
+    const changed = await c.setConfig(sessionId, "model", "river/test/model-2");
+    expect(changed.configOptions?.[0]?.currentValue).toBe("river/test/model-2");
+    expect(normalizeConfig(changed.configOptions)?.[1]).toMatchObject({
+      current: "high",
+      options: [
+        { value: "high", name: "high" },
+        { value: "max", name: "max" },
+      ],
+    });
     expect((await c.setConfig(sessionId, "effort", "max")).configOptions?.[1]?.currentValue).toBe(
       "max",
     );
+    const withoutMetadata = await c.setConfig(sessionId, "model", "river/test/model-3");
+    expect(normalizeConfig(withoutMetadata.configOptions)?.[1]).toMatchObject({
+      current: "max",
+      options: [
+        { value: "low", name: "low" },
+        { value: "medium", name: "medium" },
+        { value: "high", name: "high" },
+        { value: "max", name: "max" },
+      ],
+    });
     expect(
       rawCalls()
         .filter((c) => c.action?.action === "set_model")
@@ -606,10 +709,11 @@ describe("river-pilot-acp", () => {
         action: "set_model",
         id: sessionId,
         model: "river/test/model-2",
-        effort: "medium",
+        effort: "high",
         window: 0,
       },
       { action: "set_model", id: sessionId, model: "river/test/model-2", effort: "max", window: 0 },
+      { action: "set_model", id: sessionId, model: "river/test/model-3", effort: "max", window: 0 },
     ]);
     await expect(c.setConfig(sessionId, "mode", "yolo")).rejects.toThrow(
       /Unknown River Pilot config option/,
