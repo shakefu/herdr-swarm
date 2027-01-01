@@ -1,4 +1,13 @@
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -691,6 +700,23 @@ describe("river-pilot-acp", () => {
     });
     const { sessionId } = await c.session();
     await expect(c.prompt(sessionId)).rejects.toThrow(message);
+  });
+
+  it("recovers an initial prompt launch failure on the same new session", async () => {
+    const executable = path.join(dir, "river-pilot-under-update");
+    symlinkSync(process.execPath, executable);
+    const c = await open({}, { HERDR_SWARM_RIVER_PILOT: executable });
+    const { sessionId } = await c.session();
+    unlinkSync(executable);
+    try {
+      await expect(c.prompt(sessionId)).rejects.toThrow(/River Pilot CLI .* was not found/);
+      symlinkSync(process.execPath, executable);
+      expect(await c.prompt(sessionId)).toEqual({ stopReason: "end_turn" });
+      expect(c.texts()).toBe("fake reply");
+      expect(calls().filter((c) => c[0] === "thread" && c[1] === "send")).toHaveLength(1);
+    } finally {
+      if (!existsSync(executable)) symlinkSync(process.execPath, executable);
+    }
   });
 
   it("rejects a successful CLI status when its prompt pipe broke and accepts a new session", async () => {

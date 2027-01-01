@@ -72,9 +72,12 @@ owns one native thread, created idle in the session's absolute `cwd`. Model
 and effort stay on `workflow create` and `act set_model`; ACP MCP servers are
 not forwarded to the native thread. Text is delivered to `thread send ... -`
 on stdin. A returned request key is resumed with `thread wait`, never sent
-again after a local timeout. Model and effort changes are rejected before
-entering the session mutex while a prompt is active or queued, so a timed-out
-change cannot apply later behind current work.
+again after a local timeout. The CLI runner preserves whether its child emitted
+`spawn`; only an initial send that failed before that event is marked
+undelivered, so an immediate same-session follow-up needs no cancellation fence.
+Post-spawn failures and timeouts remain uncertain. Model and effort changes are
+rejected before entering the session mutex while a prompt is active or queued,
+so a timed-out change cannot apply later behind current work.
 
 Only native pending item identity can authorize a mutation: an approval's own
 item id, or a question's inner question id within its request batch, together

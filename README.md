@@ -253,9 +253,14 @@ diagnostics; even a success status cannot hide a partial write. Cancellation
 still takes precedence and awaits the remote stop. Model and effort settings stay on
 workflow creation and `act set_model`; neither is a `send` or `wait` option.
 The adapter keeps the returned request id and resumes the keyed `thread wait`
-after a CLI timeout, rather than sending the prompt again. Each CLI wait lasts
-six hours by default, but the adapter bounds individual inspections and backs
-off between them while the remote request continues. Only an item with the
+after a CLI timeout, rather than sending the prompt again. A pre-spawn failure
+of the initial CLI send is known not to create its keyed request, so restoring
+the executable allows an immediate same-session follow-up without a pointless
+cancellation attempt. Any failure after the CLI spawns retains the cancellation
+fence unless explicit input-delivery or terminal evidence proves otherwise.
+Each CLI wait lasts six hours by default, but the adapter bounds individual
+inspections and backs off between them while the remote request continues.
+Only an item with the
 expected thread and native request metadata is actionable. The item's own
 `threadId` identifies its holder, even when several holders have the same item
 id. An item belonging to another turn while ours is queued is handed off, not
