@@ -2,6 +2,17 @@
 All notable changes to this project will be documented in this file. See [conventional commits](https://www.conventionalcommits.org/) for commit guidelines.
 
 - - -
+## v0.3.0 - 2027-01-01
+#### Features
+- (**river-pilot**) add CLI-backed ACP adapter - (68e1413) - Jacob Alheid
+#### Bug Fixes
+- (**river-pilot**) preserve broken-pipe diagnostics - (fb1fd97) - Jacob Alheid
+- (**river-pilot**) handle broken prompt pipes - (ee80f7a) - Jacob Alheid
+- (**river-pilot**) secure prompt delivery and cancellation - (af7589f) - Jacob Alheid
+- (**river-pilot**) use camelCase workflow thread IDs - (1cb3519) - Jacob Alheid
+
+- - -
+
 ## v0.2.0 - 2026-12-30
 #### Features
 - (**cli**) report provider token usage and remaining quotas via CodexBar - (137d9d2) - Jacob Alheid
