@@ -122,6 +122,11 @@ once, in order, before the running turn's own `turn.end`. A turn of the
 agent's own has no prompt whose answer would end it: it ends `cancelled`
 at once. Result: `null`.
 
+With no running ACP prompt, `cancel` normally sends nothing. An agent that
+explicitly advertises `_meta.capabilities["herdr-swarm/cancelAfterPrompt"]`
+in its initialize response opts into a post-prompt cancel; this is used to retry
+a retained, uncertain native cancellation. Other agents receive no idle cancel.
+
 ### `answer_permission {requestId, optionId}`
 
 Answers a pending request (parent mode). Result: `null`. Error

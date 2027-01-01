@@ -915,6 +915,37 @@ describe("bridge", () => {
     expect(parseReports(bridge.stdout()).map((r) => r.state)).toEqual(["error", "clear"]);
   });
 
+  it("retries recovery cancel only when the ACP agent advertises it", async () => {
+    const observed: string[][] = [];
+    for (const capable of [false, true]) {
+      const cancelFile = path.join(sb.dir, `recovery-cancel-${capable}`);
+      bridge = await startBridge(sb, [], {
+        FAKE_DELAY_MS: "1000",
+        FAKE_CANCEL_FAIL_ONCE: "1",
+        FAKE_CANCEL_FILE: cancelFile,
+        ...(capable ? { FAKE_CANCEL_CAPABILITY: "1" } : {}),
+      });
+      const { c } = await connectBridge(bridge);
+      await c.call("prompt", { text: "cancel normally" });
+      await new Promise((resolve) => setTimeout(resolve, 80));
+      await c.call("cancel");
+      expect((await c.notification("turn.end")).params).toMatchObject({
+        stopReason: "cancelled",
+      });
+      await c.call("cancel");
+      await expect
+        .poll(() => readFileSync(cancelFile, "utf8").trim().split("\n"))
+        .toEqual(capable ? ["failed", "settled"] : ["failed"]);
+      observed.push(readFileSync(cancelFile, "utf8").trim().split("\n"));
+      c.end();
+      bridge.child.kill("SIGTERM");
+      await bridge.exited;
+    }
+    // The ordinary agent gets no idle retry. Only the explicit opt-in permits
+    // it after the failed first stop, and a settled native turn needs no third.
+    expect(observed).toEqual([["failed"], ["failed", "settled"]]);
+  }, 20_000);
+
   it("exits 0 on SIGTERM and 1 on kill", async () => {
     bridge = await startBridge(sb);
     const { c } = await connectBridge(bridge);

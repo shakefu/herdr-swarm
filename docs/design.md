@@ -72,23 +72,41 @@ owns one native thread, created idle in the session's absolute `cwd`. Model
 and effort stay on `workflow create` and `act set_model`; ACP MCP servers are
 not forwarded to the native thread. Text is delivered to `thread send ... -`
 on stdin. A returned request key is resumed with `thread wait`, never sent
-again after a local timeout.
+again after a local timeout. Model and effort changes are rejected before
+entering the session mutex while a prompt is active or queued, so a timed-out
+change cannot apply later behind current work.
 
 Only native pending item identity can authorize a mutation: an approval's own
 item id, or a question's inner question id within its request batch, together
 with the item's holder thread. Malformed, inferred, queued foreign, batched,
 free-text and multiple-selection work is handed off to its native thread link
-rather than approximated through ACP permission options. Cancellation first
+rather than approximated through ACP permission options. An explicitly deferred
+question retains its exact native item identity and original request: each
+keyed wait hands it off again without re-answering through ACP. If an answer in
+River Pilot wins the native wait race, only fresh evidence for that original
+request permits the same wait to resume; no answer, dismissal, or prompt resend
+is inferred from the refusal.
+
+Cancellation first
 deletes only the exact derived queue entry and inspects that request's state;
 only proof that this same request is active permits `thread stop`. A refusal
-while the entry is `Sending` is inspected, not assumed complete. New prompts
-stay fenced until an uncertain keyed cancellation settles.
+while the entry is `Sending` is inspected, not assumed complete. The ACP outcome
+stays `cancelled` while uncertain remote cleanup retains the exact request as a
+fence; prompt and answer errors retain their unresolved native request identity
+too. New prompts stay fenced until an uncertain keyed cancellation settles.
+
+The bridge may send `session/cancel` after an ACP prompt has ended only when
+`initialize._meta.capabilities["herdr-swarm/cancelAfterPrompt"]` is `true`.
+That private extension lets this adapter retry its keyed cancellation without
+sending unexpected idle cancels to ordinary ACP agents.
 
 `session/close`, stdin EOF and caught signals use bounded, idempotent cleanup.
 The default budget is two seconds; the bridge allows 2.2 seconds for the
 supported close call within its three-second exit grace. Exceeding the budget
 is a reported, recoverable failure, never a detached cleanup that could race
-later human work.
+later human work. Signal handlers remain installed throughout bounded create
+rollback and retirement, including the interval after EOF closes the ACP
+connection and before all owned native work has settled.
 They fence late replies and native mutations, reap owned CLI descendants, and
 wait for admitted session work before retirement. Close dismisses only its own
 pending native question when its original request, holder and content can be

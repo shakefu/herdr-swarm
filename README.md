@@ -241,7 +241,10 @@ from the active model's advertised list. Only a missing `efforts` metadata
 field falls back to `low`, `medium`, `high`, and `max`. A model change preserves a
 supported effort; otherwise it selects `medium` when offered, else the first
 advertised level. An explicitly empty list means that model takes no effort
-setting, so the existing value is preserved.
+setting, so the existing value is preserved. A model or effort change is
+rejected rather than queued behind an active or queued prompt: a timed-out
+configuration command cannot apply later. Retry after the turn and its remote
+cancellation have settled.
 
 A prompt uses `thread send <id> - --wait --json --timeout`, passing the text
 on stdin rather than in process arguments. If the CLI closes that pipe before
@@ -265,17 +268,28 @@ pending question or approval; an active native request has no request outcome,
 not a synthetic `answered` or `dismissed` value. Close stops its owned turn,
 so dismissing a stale question ref also accepts that completed request with a
 known native terminal outcome and no pending items. This cleanup evidence never
-resumes a prompt; unknown states and outcomes stay held.
+resumes a prompt; unknown states and outcomes stay held. Choosing “Answer in
+River Pilot” defers the exact pending item without answering or dismissing it;
+a later keyed wait continues waiting instead of issuing an ACP answer again.
+When a native answer races that wait into an “already answered” refusal, the
+same exact-request evidence above permits another keyed wait—not a resend or
+an adapter-generated answer. A replacement or still-pending item stays handed
+off.
 
 Cancellation terminates owned waiting CLI processes and deletes only our keyed
 queue entry before checking that exact request. Only an exact request proven
 active permits `thread stop`; a `DeleteQueued` refusal while it is sending is
 inspected rather than treated as either completion or authority to stop another
 turn. The adapter repeats that request-scoped delete/inspect sequence within a
-short deadline. It waits for this cleanup before returning `cancelled` or
-permitting a follow-up. If cleanup cannot prove our request stopped or retired,
-the session remains fenced against new prompts until a later `session/cancel`
-retries it; no prompt is silently resent.
+short deadline. A `cancelled` ACP outcome is preserved even if that keyed
+cleanup remains uncertain. Prompt and native-answer errors likewise retain the
+exact request identity after their prompt response ends, so later recovery
+cancels that request rather than an unrelated turn. New prompts stay fenced
+until a later `session/cancel` proves this request stopped or retired; no prompt
+is silently resent. The bridge retries post-prompt cancellation only for agents
+that explicitly advertise
+`_meta.capabilities["herdr-swarm/cancelAfterPrompt"]` in `initialize`; River
+Pilot does. Ordinary agents receive no extra idle cancel.
 
 Successful native cleanup gets a two-second default budget; the bridge allows
 2.2 seconds for a supported close within its three-second exit grace. A

@@ -58,6 +58,8 @@ type Scenario = {
   createDelayMs?: number;
   setConfigDelayMs?: number;
   stopCode?: number;
+  /** Fail one or more stops without fabricating their successful result. */
+  stopCodes?: number[];
   stopStderr?: string;
   deleteSending?: number;
   moveCode?: number;
@@ -1568,6 +1570,31 @@ describe("river-pilot-acp", () => {
       ),
     ).toBeUndefined();
   });
+
+  it("rejects settings queued behind a prompt before its timed-out CLI can apply them", async () => {
+    const c = await open({
+      setConfigDelayMs: 1_000,
+      sends: [
+        {
+          delayMs: 300,
+          code: 0,
+          status: { state: "completed", outcome: "replied", reply: "done" },
+        },
+      ],
+    });
+    const { sessionId } = await c.session();
+    const started = Date.now();
+    const prompt = c.prompt(sessionId);
+    await until(() => stdinPrompts().length > 0, "the native prompt starts");
+    await expect(c.setConfig(sessionId, "effort", "high")).rejects.toThrow(/current turn/i);
+    expect(Date.now() - started).toBeLessThan(250);
+    await expect(prompt).resolves.toEqual({ stopReason: "end_turn" });
+    await new Promise((resolve) => setTimeout(resolve, 1_100));
+    expect(rawCalls().filter((call) => call.action?.action === "set_model")).toEqual([]);
+    expect((await c.setConfig(sessionId, "effort", "high")).configOptions?.[1]?.currentValue).toBe(
+      "high",
+    );
+  }, 10_000);
 
   it("changes model and effort through act set_model with each model's advertised efforts", async () => {
     const c = await open({

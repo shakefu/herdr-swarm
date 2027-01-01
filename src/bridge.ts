@@ -213,6 +213,8 @@ export class Bridge {
   private conn: ClientConnection | null = null;
   private sessionId: string | null = null;
   private supportsClose = false;
+  /** Explicitly negotiated: a native request still needs a cancellation fence. */
+  private cancelAfterPrompt = false;
   private replaying = false;
   private replayUser = false;
   private replayStore: StateStore | null = null;
@@ -426,6 +428,15 @@ export class Bridge {
       clientCapabilities: { fs: { readTextFile: true, writeTextFile: true }, terminal: true },
     });
     this.supportsClose = Boolean(init.agentCapabilities?.sessionCapabilities?.close);
+    const meta = init._meta;
+    const capabilities =
+      typeof meta === "object" && meta !== null
+        ? (meta as Record<string, unknown>).capabilities
+        : undefined;
+    this.cancelAfterPrompt =
+      typeof capabilities === "object" &&
+      capabilities !== null &&
+      (capabilities as Record<string, unknown>)["herdr-swarm/cancelAfterPrompt"] === true;
 
     const mcpServers: McpServer[] = this.swarmToolsEnabled()
       ? [
@@ -1044,7 +1055,10 @@ export class Bridge {
     for (const turn of dropped) {
       this.server.broadcast("turn.end", { turn: turn.turn, stopReason: "cancelled" });
     }
-    if (this.running && this.conn && this.sessionId) {
+    // River Pilot explicitly negotiates a second Cancel after an ACP prompt
+    // has ended, retaining the exact unresolved native-key fence. Do not send
+    // an otherwise-idle Cancel to agents that have not opted into recovery.
+    if ((this.running || this.cancelAfterPrompt) && this.conn && this.sessionId) {
       await this.conn.agent.notify(methods.agent.session.cancel, { sessionId: this.sessionId });
     }
     // A turn of the agent's own has no prompt whose answer would end it; drain any chunks already in flight.

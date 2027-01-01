@@ -8,6 +8,9 @@
  * exits the process with code 3 when a prompt contains that text;
  * FAKE_SET_MODE_DELAY_MS=N makes session/set_mode take N ms;
  * FAKE_RECORD_FILE=path writes the session/new params there as JSON;
+ * FAKE_CANCEL_CAPABILITY=1 opts into herdr-swarm's post-prompt cancellation
+ * extension; FAKE_CANCEL_FAIL_ONCE=1 leaves the first native turn unresolved;
+ * FAKE_CANCEL_FILE=path records each native failed/settled cancellation;
  * FAKE_MCP_CAPABILITIES=http,sse advertises those transports in agentCapabilities.mcpCapabilities;
  * FAKE_NO_CONFIG=1 offers no configOptions (session/set_config_option then
  * fails); FAKE_CONFIG_FAIL=<value> fails session/set_config_option for that
@@ -108,6 +111,24 @@ function configOptions(): SessionConfigOption[] {
 }
 let turn = 0;
 let cancel: AbortController | null = null;
+let pendingNativeTurn: ReturnType<typeof setTimeout> | undefined;
+let nativeCancelUncertain = false;
+
+/** Simulate a native turn that outlives its failed prompt, not an extra cancel RPC. */
+function finishNativeCancel(): boolean {
+  if (pendingNativeTurn === undefined) return false;
+  const file = process.env.FAKE_CANCEL_FILE;
+  if (process.env.FAKE_CANCEL_FAIL_ONCE === "1" && !nativeCancelUncertain) {
+    nativeCancelUncertain = true;
+    if (file) appendFileSync(file, "failed\n");
+    return false;
+  }
+  if (file && nativeCancelUncertain) appendFileSync(file, "settled\n");
+  nativeCancelUncertain = false;
+  clearTimeout(pendingNativeTurn);
+  pendingNativeTurn = undefined;
+  return true;
+}
 
 function sleep(ms: number, signal: AbortSignal): Promise<void> {
   return new Promise((resolve) => {
@@ -144,6 +165,9 @@ const app = agent({ name: "fake-agent" })
         ...(process.env.FAKE_RESUME === "1" ? { list: {}, additionalDirectories: {} } : {}),
       },
     },
+    ...(process.env.FAKE_CANCEL_CAPABILITY === "1"
+      ? { _meta: { capabilities: { "herdr-swarm/cancelAfterPrompt": true } } }
+      : {}),
     agentInfo: { name: "fake-agent", version: "0.0.1" },
   }))
   .onRequest(methods.agent.session.list, ({ params }) => {
@@ -275,6 +299,7 @@ const app = agent({ name: "fake-agent" })
   })
   .onRequest(methods.agent.session.close, () => ({}))
   .onNotification(methods.agent.session.cancel, () => {
+    finishNativeCancel();
     cancel?.abort();
   })
   .onRequest(methods.agent.session.prompt, async ({ params, client }) => {
@@ -367,6 +392,14 @@ const app = agent({ name: "fake-agent" })
     }
 
     const delay = Number(process.env.FAKE_DELAY_MS ?? 0);
+    if (process.env.FAKE_CANCEL_FAIL_ONCE === "1") {
+      // A failed stop leaves this native timer alive even after the prompt ends;
+      // a forwarded Cancel on an opted-in adapter is allowed to settle it.
+      pendingNativeTurn = setTimeout(() => {
+        pendingNativeTurn = undefined;
+      }, 20_000);
+      pendingNativeTurn.unref();
+    }
     if (delay > 0) await sleep(delay, signal);
     if (signal.aborted) return { stopReason: "cancelled" };
     // After the delay, so a waiter connected meanwhile sees the turn end with
