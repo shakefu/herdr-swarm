@@ -37,7 +37,13 @@ const CLI = path.join(
   ...(process.env.HERDR_SWARM_TEST_BUNDLE === "1" ? ["dist", "herdr-swarm.js"] : ["src", "cli.ts"]),
 );
 const FAKE = path.join(ROOT, "test/fake-river-pilot.ts");
-type Step = { code?: number; status?: Record<string, unknown>; delayMs?: number; stderr?: string };
+type Step = {
+  code?: number;
+  status?: Record<string, unknown>;
+  delayMs?: number;
+  stderr?: string;
+  readStdin?: boolean;
+};
 type Scenario = {
   models?: Record<string, unknown>;
   sends?: Step[];
@@ -51,6 +57,9 @@ type Scenario = {
 const fixture = (code: number, status: Record<string, unknown>): Step => ({ code, status });
 const done = (reply = "The answer"): Step =>
   fixture(0, { state: "completed", outcome: "replied", reply });
+// Larger than a platform pipe buffer: a child that never reads cannot consume
+// this before exiting, so these tests exercise EPIPE rather than a fake error.
+const undeliverablePrompt = () => "x".repeat(4 * 1024 * 1024);
 
 function approval(id: string): Step {
   return fixture(2, {
@@ -491,6 +500,65 @@ describe("river-pilot-acp", () => {
     });
     const { sessionId } = await c.session();
     await expect(c.prompt(sessionId)).rejects.toThrow(message);
+  });
+
+  it("rejects a successful CLI status when its prompt pipe broke and accepts a new session", async () => {
+    const c = await open({
+      sends: [
+        { ...done("must not be accepted"), readStdin: false },
+        done("Recovered in a new session"),
+      ],
+    });
+    const first = await c.session();
+    await expect(
+      c.prompt(first.sessionId, [{ type: "text", text: undeliverablePrompt() }]),
+    ).rejects.toThrow(/success.*stdin.*EPIPE/s);
+    const second = await c.session();
+    expect(await c.prompt(second.sessionId, [{ type: "text", text: "follow-up" }])).toEqual({
+      stopReason: "end_turn",
+    });
+    expect(c.texts()).toBe("Recovered in a new session");
+    expect(stdinPrompts()).toEqual(["follow-up"]);
+  });
+
+  it("keeps CLI diagnostics when the prompt pipe breaks and admits a same-session follow-up", async () => {
+    const c = await open({
+      sends: [
+        { code: 64, readStdin: false, stderr: "reader exited before consuming prompt" },
+        done("Same session recovered"),
+      ],
+    });
+    const { sessionId } = await c.session();
+    await expect(
+      c.prompt(sessionId, [{ type: "text", text: undeliverablePrompt() }]),
+    ).rejects.toThrow(/exited 64.*reader exited before consuming prompt.*stdin.*EPIPE/s);
+    expect(await c.prompt(sessionId, [{ type: "text", text: "follow-up" }])).toEqual({
+      stopReason: "end_turn",
+    });
+    expect(c.texts()).toBe("Same session recovered");
+  });
+
+  it("preserves cancellation when a pending prompt write fails", async () => {
+    const c = await open({
+      sends: [
+        { ...done(), readStdin: false, delayMs: 5000 },
+        done("Follow-up after broken-pipe cancellation"),
+      ],
+      stopDelayMs: 100,
+    });
+    const { sessionId } = await c.session();
+    const prompt = c.prompt(sessionId, [{ type: "text", text: undeliverablePrompt() }]);
+    await until(
+      () => calls().some((c) => c[0] === "thread" && c[1] === "send"),
+      "the non-reading fake send starts",
+    );
+    c.connection.agent.notify(methods.agent.session.cancel, { sessionId });
+    expect(await prompt).toEqual({ stopReason: "cancelled" });
+    expect(stopCompletions()).toEqual([sessionId]);
+    expect(await c.prompt(sessionId, [{ type: "text", text: "follow-up" }])).toEqual({
+      stopReason: "end_turn",
+    });
+    expect(c.texts()).toBe("Follow-up after broken-pipe cancellation");
   });
 
   it("maps sequential approvals, including deny and the documented allow-once fallback", async () => {

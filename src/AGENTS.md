@@ -150,8 +150,10 @@
   thread per session. Idle `workflow create` in the ACP cwd, then send/wait
   and stop; config offers from `backend models` and `act set_model`; exit-2
   approval/option questions map to ACP permissions, other questions hand off
-  visibly while waiting; client stdin closure stops its remote turns. Only the
-  CLI: no chat scraping or internal link.
+  visibly while waiting; client stdin closure stops its remote turns. Prompt-
+  pipe errors are tied to child exit diagnostics and never mask cancellation
+  or turn a partial write into success. Only the CLI: no chat scraping or
+  internal link.
 - `registry.ts`: the built-in agent table, user overrides, PATH lookup with
   the install-directory fallback (`findCommand`). Its `river-pilot-acp` entry
   runs this bundle's stdio-only subcommand, with no session MCP (`mcp: false`).

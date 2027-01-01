@@ -48,6 +48,7 @@ type Result = {
   signal: NodeJS.Signals | null;
   stdout: string;
   stderr: string;
+  stdinError?: string;
 };
 type Session = {
   id: string;
@@ -135,6 +136,12 @@ class RiverPilotCli {
       stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
       windowsHide: true,
     });
+    // A CLI may exit before consuming its prompt. A Writable error is separate
+    // from the ChildProcess error event and otherwise terminates the adapter.
+    let stdinError: string | undefined;
+    child.stdin?.on("error", (cause: Error) => {
+      stdinError ??= cause.message;
+    });
     child.stdin?.end(input);
     let stdout = "";
     let stderr = "";
@@ -171,7 +178,7 @@ class RiverPilotCli {
       child.once("close", (code, signal) => {
         clearTimeout(timer);
         if (error) reject(error);
-        else resolve({ code, signal, stdout, stderr });
+        else resolve({ code, signal, stdout, stderr, stdinError });
       });
     });
     return { child, result };
@@ -504,14 +511,24 @@ export class RiverPilotAcp {
           child = undefined;
         }
         if (cancelled) return cancelledResult();
+        const stdinFailure = result.stdinError
+          ? ` Prompt stdin delivery failed: ${result.stdinError}.`
+          : "";
+        const diagnostic = excerpt(result.stderr.trim() || result.stdout.trim() || "no diagnostic");
         // Failure codes need no JSON to get their documented, useful diagnosis.
         if (result.code === 69)
           throw acpError(
-            `River Pilot is unreachable or too old. Start or upgrade River Pilot, then retry. ${excerpt(result.stderr.trim() || result.stdout.trim())}`,
+            `River Pilot is unreachable or too old. Start or upgrade River Pilot, then retry. ${diagnostic}${stdinFailure}`,
           );
         if (result.code === 70)
           throw acpError(
-            `River Pilot refused the CLI call (approval or permissions). Allow the daemon connection, then retry. ${excerpt(result.stderr.trim() || result.stdout.trim())}`,
+            `River Pilot refused the CLI call (approval or permissions). Allow the daemon connection, then retry. ${diagnostic}${stdinFailure}`,
+          );
+        // A status cannot turn a partially delivered prompt into a successful
+        // turn. Keep the CLI's own output in the error for diagnosis.
+        if (result.code === 0 && result.stdinError)
+          throw acpError(
+            `River Pilot returned success but its prompt stdin write failed: ${result.stdinError}. ${diagnostic}`,
           );
         const status = result.stdout.trim() ? json(result.stdout, args.join(" ")) : {};
         requestId ??= text(status.requestId);
@@ -529,7 +546,12 @@ export class RiverPilotAcp {
         }
         if (result.code === 1)
           throw acpError(
-            `River Pilot turn ${id}${requestId ? ` request ${requestId}` : ""} failed or stopped (${detail}). ${excerpt(result.stderr.trim())}`,
+            `River Pilot turn ${id}${requestId ? ` request ${requestId}` : ""} failed or stopped (${detail}). ${excerpt(result.stderr.trim())}${stdinFailure}`,
+          );
+        // Never resume or hand off a turn whose original prompt was truncated.
+        if (result.stdinError)
+          throw acpError(
+            `river-pilot ${args.slice(0, 3).join(" ")} exited ${result.code ?? result.signal}: ${diagnostic}${stdinFailure}`,
           );
         if (result.code === 3) {
           if (!requestId)

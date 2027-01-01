@@ -2,12 +2,18 @@
  * A fake for the slice of the River Pilot CLI used by river-pilot-acp.
  * Every invocation is appended as JSON argv to FAKE_RIVER_PILOT_LOG; prompts
  * go to .stdin and completed stops to .stops. The fixture file takes
- * {create, models, sends: [{code, status, delayMs}], waits: [...],
+ * {create, models, sends: [{code, status, delayMs, readStdin}], waits: [...],
  * setConfig: [...], stopDelayMs}. Every command is local and files-only.
  */
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 
-type Step = { code?: number; status?: Record<string, unknown>; delayMs?: number; stderr?: string };
+type Step = {
+  code?: number;
+  status?: Record<string, unknown>;
+  delayMs?: number;
+  stderr?: string;
+  readStdin?: boolean;
+};
 const log = process.env.FAKE_RIVER_PILOT_LOG!;
 const scenario = JSON.parse(readFileSync(process.env.FAKE_RIVER_PILOT_SCENARIO!, "utf8")) as {
   models?: Record<string, unknown>;
@@ -90,7 +96,7 @@ async function status(kind: "send" | "wait"): Promise<void> {
     );
     return;
   }
-  if (kind === "send") await prompt();
+  if (kind === "send" && step.readStdin !== false) await prompt();
   if (step.delayMs) await sleep(step.delayMs);
   if (step.stderr) process.stderr.write(step.stderr);
   const base = {
