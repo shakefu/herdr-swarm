@@ -49,10 +49,12 @@ const DIAGNOSTIC_CAP = 16_384;
 // grow an adapter's memory without bound. Diagnostics use the smaller cap.
 const OUTPUT_CAP = 64 * 1024 * 1024;
 const DEFAULT = "__river_pilot_default__";
+const CLI_PRE_SPAWN = Symbol("cliPreSpawn");
 const EFFORTS = ["low", "medium", "high", "max"];
 
 type Json = Record<string, unknown>;
 type Model = { id: string; name: string; efforts?: string[] };
+type CliPreSpawnError = Error & { [CLI_PRE_SPAWN]?: true };
 type Result = {
   code: number | null;
   signal: NodeJS.Signals | null;
@@ -372,6 +374,10 @@ class RiverPilotCli {
     child.stderr!.on("data", (chunk: string) => (stderr = excerpt(stderr + chunk)));
     const result = new Promise<Result>((resolve, reject) => {
       let error: Error | undefined;
+      let started = false;
+      child.once("spawn", () => {
+        started = true;
+      });
       // The watchdog remains strictly later than the rounded CLI timeout.
       const timeoutMs =
         timeout ??
@@ -390,11 +396,16 @@ class RiverPilotCli {
       timer.unref();
       child.once("error", (cause) => {
         const missing = (cause as NodeJS.ErrnoException).code === "ENOENT";
-        error ??= acpError(
+        const failure = acpError(
           missing
             ? `River Pilot CLI "${this.base.bin}" was not found. Install River Pilot and put its CLI on PATH, or set ${RIVER_PILOT_COMMAND} to the executable. ${cause.message}`
             : `could not launch ${this.base.bin}: ${cause.message}`,
-        );
+        ) as CliPreSpawnError;
+        // Node does not emit `spawn` when the child cannot be launched. This
+        // cannot be inferred from an error message: only a pre-spawn initial
+        // send is certain not to have created its keyed native request.
+        if (!started) failure[CLI_PRE_SPAWN] = true;
+        error ??= failure;
       });
       child.once("close", (code, signal) => {
         clearTimeout(timer);
@@ -910,6 +921,12 @@ export class RiverPilotAcp {
     try {
       result = await invocation.result;
     } catch (error) {
+      // A missing or non-executable CLI cannot have created a request, but a
+      // post-spawn error, timeout, or ambiguous stdin failure still needs the
+      // cancellation fence. Only the initial message send can bypass it.
+      if (args[1] === "send" && input !== undefined && (error as CliPreSpawnError)[CLI_PRE_SPAWN]) {
+        turn.admitFollowUp = true;
+      }
       if (turn.cancelled) throw new CancelPause();
       throw acpError(
         `${excerpt((error as Error).message)}; thread ${session.id} request ${turn.requestId} may still be running. ` +
@@ -1292,8 +1309,8 @@ export class RiverPilotAcp {
       // An ACP transport/client error, a timed-out mutation, or an uncertain
       // CLI result does not prove native completion. Keep this exact keyed turn
       // as the stop fence after the SDK prompt promise has been withdrawn. A
-      // terminal request or a failed initial stdin delivery cannot fence a
-      // demonstrably safe same-session follow-up.
+      // terminal request, a failed initial stdin delivery, or an initial CLI
+      // launch that never spawned cannot fence a safe same-session follow-up.
       if (turn.cancelError === undefined && !turn.remoteFailure && !turn.admitFollowUp) {
         session.uncertain = turn;
       }
