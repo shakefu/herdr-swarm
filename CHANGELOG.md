@@ -2,6 +2,20 @@
 All notable changes to this project will be documented in this file. See [conventional commits](https://www.conventionalcommits.org/) for commit guidelines.
 
 - - -
+## v0.3.1 - 2027-01-01
+#### Bug Fixes
+- (**river-pilot**) honor native question resolution - (4358ae0) - Jacob Alheid
+- (**river-pilot**) harden native session cleanup - (594cba3) - Jacob Alheid
+- (**river-pilot**) bound native shutdown cleanup - (cef97af) - Jacob Alheid
+- (**river-pilot**) match native cancellation state - (deaadc4) - Jacob Alheid
+- (**river-pilot**) harden ACP lifecycle - (ba4885c) - Jacob Alheid
+- (**river-pilot-acp**) require terminal request identity - (2739058) - Jacob Alheid
+- (**river-pilot-acp**) recover after initial CLI launch failures - (2e62dbb) - Jacob Alheid
+- (**river-pilot-acp**) recover unresolved native turns - (f5f306e) - Jacob Alheid
+- (**river-pilot-acp**) accept terminal cleanup evidence - (7f7491e) - Jacob Alheid
+
+- - -
+
 ## v0.3.0 - 2027-01-01
 #### Features
 - (**river-pilot**) add CLI-backed ACP adapter - (68e1413) - Jacob Alheid

@@ -1,6 +1,6 @@
 {
   "name": "herdr-swarm",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Spawn, control and interlink ACP agents inside Herdr",
   "license": "MIT",
   "type": "module",
