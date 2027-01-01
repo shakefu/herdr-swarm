@@ -85,6 +85,10 @@ while the entry is `Sending` is inspected, not assumed complete. New prompts
 stay fenced until an uncertain keyed cancellation settles.
 
 `session/close`, stdin EOF and caught signals use bounded, idempotent cleanup.
+The default budget is two seconds; the bridge allows 2.2 seconds for the
+supported close call within its three-second exit grace. Exceeding the budget
+is a reported, recoverable failure, never a detached cleanup that could race
+later human work.
 They fence late replies and native mutations, reap owned CLI descendants, and
 wait for admitted session work before retirement. Close deletes only its own
 pending native question when its original request, holder and content can be

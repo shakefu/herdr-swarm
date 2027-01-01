@@ -1649,7 +1649,10 @@ export class Bridge {
       try {
         await withTimeout(
           this.conn.agent.request(methods.agent.session.close, { sessionId: this.sessionId }),
-          1000,
+          // A supported close may inspect and stop a native turn before its
+          // retirement checks. Preserve time for cancel and reaping within
+          // CLOSE_GRACE_MS; adapters without close never use this allowance.
+          2200,
         );
       } catch {
         /* the agent may already be gone */

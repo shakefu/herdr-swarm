@@ -1332,6 +1332,29 @@ describe("river-pilot-acp", () => {
     expect(calls().filter((call) => call[0] === "thread" && call[1] === "stop")).toHaveLength(1);
   });
 
+  it("allows a supported close to finish a bounded native stop", async () => {
+    const c = await open({ sends: [approval("close-delayed-stop")], stopDelayMs: 900 });
+    c.holdPermissions = true;
+    const { sessionId } = await c.session();
+    const prompt = c.prompt(sessionId);
+    await until(() => c.permissions.length === 1, "the first native request reaches its approval");
+    let watchdog: NodeJS.Timeout;
+    await Promise.race([
+      c.closeSession(sessionId),
+      new Promise<never>((_, reject) => {
+        watchdog = setTimeout(() => reject(new Error("supported close exceeded its bound")), 2800);
+        watchdog.unref();
+      }),
+    ]).finally(() => clearTimeout(watchdog));
+    expect(await prompt).toEqual({ stopReason: "cancelled" });
+    expect(savedStore().threads[sessionId]?.placement).toBe("retired");
+    expect(calls().filter((call) => call[0] === "thread" && call[1] === "stop")).toHaveLength(1);
+    c.replyToPermission("allow_once");
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(calls().filter((call) => call[0] === "approve")).toEqual([]);
+    expect(c.permissions).toHaveLength(1);
+  });
+
   it("interrupts a held permission on close and fences its late mutation", async () => {
     const c = await open({ sends: [approval("close-race")] });
     c.holdPermissions = true;

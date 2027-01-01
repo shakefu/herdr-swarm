@@ -271,6 +271,11 @@ permitting a follow-up. If cleanup cannot prove our request stopped or retired,
 the session remains fenced against new prompts until a later `session/cancel`
 retries it; no prompt is silently resent.
 
+Successful native cleanup gets a two-second default budget; the bridge allows
+2.2 seconds for a supported close within its three-second exit grace. A
+cleanup timeout returns a failure, retains the visible thread, and does not
+schedule a detached stop or retirement afterward.
+
 `session/close` and adapter shutdown do not admit new work. They interrupt
 local waiters, reap owned CLI children, and retire only a thread whose fresh
 sidebar and full-state evidence both permit it. Pending local operations,
@@ -310,7 +315,7 @@ The CLI executable and arguments are configurable without a shell:
 | `HERDR_SWARM_RIVER_PILOT_TITLE`                                   | New thread title (default `herdr-swarm ACP session`)                    |
 | `HERDR_SWARM_RIVER_PILOT_WAIT_SECS`                               | Timeout for each send/wait invocation (default `21600`)                 |
 | `HERDR_SWARM_RIVER_PILOT_COMMAND_TIMEOUT_MS`                      | Timeout for other CLI calls (default `60000`)                           |
-| `HERDR_SWARM_RIVER_PILOT_RETIRE_TIMEOUT_MS`                       | Cleanup/retirement deadline per close or shutdown (default `850`)       |
+| `HERDR_SWARM_RIVER_PILOT_RETIRE_TIMEOUT_MS`                       | Cleanup/retirement deadline per close or shutdown (default `2000`)       |
 
 An `agents.json` entry can override `command`, `args`, or these `env` values,
 including for a machine-local launcher. The installed bundle avoids a second
