@@ -31,8 +31,9 @@
   idle thread creation in cwd, text replies and one-chunk updates, active-model
   effort selections and updates, stdin-only prompts, timeouts resumed by
   request id, failure exit codes, approvals/questions and safe bypass handoffs,
-  paused queues, delayed-stop cancellation races and client-disconnect
-  shutdown; `HERDR_SWARM_TEST_BUNDLE=1` checks the bundle.
+  paused queues, real broken-pipe writes (including cancellation), delayed-stop
+  cancellation races and client-disconnect shutdown;
+  `HERDR_SWARM_TEST_BUNDLE=1` checks the bundle.
 - `fake-hc.ts`: `startFakeHc`: an in-process fake herdr-core plus the `hc`
   shim it writes into the sandbox's `bin/`. Simulates terminals, labels,
   templates and machines (`--on`, `machine/tX`, `exec`, `file read`, `file write`,

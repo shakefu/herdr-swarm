@@ -244,7 +244,10 @@ advertised level. An explicitly empty list means that model takes no effort
 setting, so the existing value is preserved.
 
 A prompt uses `thread send <id> - --wait --json --timeout`, passing the text
-on stdin rather than in process arguments. Model and effort settings stay on
+on stdin rather than in process arguments. If the CLI closes that pipe before
+consuming the prompt, the adapter reports a failed turn with the CLI's exit
+diagnostics; even a success status cannot hide a partial write. Cancellation
+still takes precedence and awaits the remote stop. Model and effort settings stay on
 workflow creation and `act set_model`; neither is a `send` or `wait` option.
 The adapter keeps the returned request id and resumes `thread wait` after a
 CLI timeout, rather than sending the prompt again. Each CLI wait lasts six
