@@ -813,6 +813,36 @@ describe("river-pilot-acp", () => {
     ]);
   });
 
+  it("recovers the native answer command's usual no-question-waiting exit", async () => {
+    const c = await open({
+      sends: [question("q1", ["Green", "Blue"])],
+      waits: [done("The native sidebar refusal recovered")],
+      answerCode: 1,
+      answerStderr: "Thread test has no question waiting with id q1",
+    });
+    const { sessionId } = await c.session();
+    c.holdPermissions = true;
+    const prompt = c.prompt(sessionId);
+    await until(() => c.permissions.length === 1, "the question reaches ACP");
+    editStore((store) => {
+      const request = Object.values(store.threads[sessionId]!.requests).find(
+        (item) => item.question?.id === "q1",
+      )!;
+      request.question!.state = "resolved";
+    });
+    c.replyToPermission("option-0");
+    expect(await prompt).toEqual({ stopReason: "end_turn" });
+    expect(c.texts()).toBe("The native sidebar refusal recovered");
+    expect(calls()).toContainEqual([
+      "answer",
+      sessionId,
+      "--question",
+      "q1",
+      "--choose=Green",
+      "--json",
+    ]);
+  });
+
   it("does not recover an answer race into a pending same-id replacement", async () => {
     const c = await open({
       sends: [question("q1", ["Green", "Blue"])],
@@ -929,7 +959,7 @@ describe("river-pilot-acp", () => {
     const { adapter, session, ref, item } = await directQuestionSettlement();
     editStore((store) => {
       const request = store.threads[session.id]!.requests[ref.requestId]!;
-      request.outcome = "answered";
+      request.outcome = null;
       request.replyId = "native-reply";
       request.approval = {
         id: "a2",
@@ -1861,6 +1891,68 @@ describe("river-pilot-acp", () => {
       "requestId=held-question",
       "--json",
     ]);
+  });
+
+  it.each(["replied", "retired", "stopped", "failed", "canceled"])(
+    "clears a stale close dismissal after an exact request completed with %s",
+    async (outcome) => {
+      const { adapter, session, ref } = await directQuestionSettlement({
+        dismissCode: 70,
+        dismissStderr: "These questions have already been answered",
+      });
+      editStore((store) => {
+        const request = store.threads[session.id]!.requests[ref.requestId]!;
+        request.state = "completed";
+        request.outcome = outcome;
+      });
+      // This permits ref cleanup after close's stop, not prompt recovery: the
+      // same completed evidence must never satisfy settledQuestion above.
+      expect(await adapter.dismiss(session)).toEqual([]);
+      expect(session.questions.size).toBe(0);
+    },
+  );
+
+  it("retires an answered-elsewhere question after close stops its request", async () => {
+    const c = await open({
+      sends: [question("q1", ["Green", "Blue"])],
+      dismissCode: 70,
+      dismissStderr: "These questions have already been answered",
+    });
+    const { sessionId } = await c.session();
+    c.holdPermissions = true;
+    const prompt = c.prompt(sessionId);
+    await until(() => c.permissions.length === 1, "the original question reaches ACP");
+    editStore((store) => {
+      const request = Object.values(store.threads[sessionId]!.requests).find(
+        (item) => item.question?.id === "q1",
+      )!;
+      request.question!.state = "resolved";
+    });
+    await c.closeSession(sessionId);
+    expect(await prompt).toEqual({ stopReason: "cancelled" });
+    expect(savedStore().threads[sessionId]?.placement).toBe("retired");
+    expect(stopCompletions()).toContain(sessionId);
+    expect(calls()).toContainEqual(["thread", "move", sessionId, "retired", "--json"]);
+  });
+
+  it.each([
+    { state: "completed", outcome: null },
+    { state: "completed", outcome: "answered" },
+    { state: "completed", outcome: "cancelled" },
+    { state: "canceled", outcome: "canceled" },
+    { state: "unknown", outcome: "replied" },
+  ])("keeps a close dismissal without proven terminal evidence: %o", async (status) => {
+    const { adapter, session, ref } = await directQuestionSettlement({
+      dismissCode: 70,
+      dismissStderr: "These questions have already been answered",
+    });
+    editStore((store) => {
+      const request = store.threads[session.id]!.requests[ref.requestId]!;
+      request.state = status.state;
+      request.outcome = status.outcome;
+    });
+    expect(await adapter.dismiss(session)).toHaveLength(1);
+    expect(session.questions.get(`${ref.holder}\0${ref.itemId}`)).toEqual(ref);
   });
 
   it("keeps an answered-dismissal race visible when another approval is pending", async () => {

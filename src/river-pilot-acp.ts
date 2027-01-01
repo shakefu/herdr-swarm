@@ -301,6 +301,17 @@ function exactSettledQuestionEvidence(status: Json): boolean {
     status.approval === null
   );
 }
+function terminalRequestEvidence(status: Json): boolean {
+  // Close stops its owned turn before ref cleanup. A completed request with a
+  // native terminal outcome is over; unlike an active request, that permits
+  // removing its stale ref but never resuming or answering another question.
+  return (
+    status.state === "completed" &&
+    ["replied", "retired", "stopped", "failed", "canceled"].includes(text(status.outcome) ?? "") &&
+    status.question === null &&
+    status.approval === null
+  );
+}
 
 class RiverPilotCli {
   env: NodeJS.ProcessEnv;
@@ -1606,11 +1617,12 @@ export class RiverPilotAcp {
         const message = (error as Error).message;
         if (/already (?:been )?answered/i.test(message)) {
           // The local daemon cannot return retained resolved items. Do not fake
-          // that evidence: this exact original request must be active with a
-          // null outcome and neither pending item before discarding its ref.
+          // that evidence: this exact original request must have native active
+          // or completed terminal evidence and neither pending item before
+          // discarding its ref. Unknown states and outcomes never clear it.
           try {
             const status = await this.requestItems(session, ref.requestId, deadline);
-            if (exactSettledQuestionEvidence(status)) {
+            if (exactSettledQuestionEvidence(status) || terminalRequestEvidence(status)) {
               session.questions.delete(questionRefKey(ref));
               continue;
             }

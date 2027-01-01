@@ -101,7 +101,12 @@ its explicit null is not promoted to a fabricated full-state graph. For an
 already-answered question race, only the exact request's `state:"active"`,
 `outcome:null`, `question:null` and `approval:null` permit continuing; native
 does not write `answered` or `dismissed` request outcomes. Any other outcome or
-state, and a still-pending or malformed result, stays held.
+state, and a still-pending or malformed result, stays held. After close stops
+its turn, dismissal ref cleanup additionally permits a completed request with
+one of native's terminal outcomes (`replied`, `retired`, `stopped`, `failed` or
+`canceled`) and explicit null pending items. This terminal evidence cannot
+resume a prompt, answer an item or suppress the subsequent retirement fences;
+unknown states and outcomes leave the stale ref and visible thread held.
 A timeout, refusal or unfamiliar state
 retains the local session and visible native thread for retry or manual
 cleanup. Retirement never requests `deleted` placement. Native may itself

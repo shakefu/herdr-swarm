@@ -304,7 +304,7 @@ function statusCode(item: Any): number {
   if (["completed", "replied"].includes(item.state) || item.outcome === "replied") return 0;
   if (
     ["failed", "stopped", "cancelled", "interrupted"].includes(item.state) ||
-    ["failed", "stopped", "cancelled", "interrupted"].includes(item.outcome)
+    ["failed", "stopped", "cancelled", "canceled", "interrupted"].includes(item.outcome)
   )
     return 1;
   if (
@@ -405,8 +405,14 @@ function resolveItem(
         return structuredClone(holder);
       }
     }
-    process.stderr.write(`fake river-pilot: no pending ${kind}: ${id}\n`);
-    process.exit(64);
+    if (kind === "question") {
+      // The native answer CLI's usual winner check is its sidebar lookup,
+      // before the workflow layer has a chance to return a dismiss-like error.
+      process.stderr.write(`Thread ${threadId} has no question waiting with id ${id}\n`);
+      process.exit(1);
+    }
+    process.stderr.write("fake river-pilot: Question not found in this thread\n");
+    process.exit(70);
   });
 }
 function sidebar(e: Entry): Any {
@@ -554,7 +560,7 @@ if (args[0] === "act" && args[1] === "delete_queued") {
       const request = e.requests[requestId];
       if (request) {
         request.state = "active";
-        request.outcome = "pending";
+        delete request.outcome;
       }
       e.activeTurn = true;
       e._status = "running";
@@ -568,7 +574,7 @@ if (args[0] === "act" && args[1] === "delete_queued") {
     if (removed && e.requests[requestId]) {
       const request = e.requests[requestId];
       request.state = "completed";
-      request.outcome = "cancelled";
+      request.outcome = "canceled";
       // Deleting only our queue entry cannot stop a foreign active turn.
     }
     return { threadId: e.id, requestId, removed };
@@ -870,7 +876,7 @@ if (args[0] === "act" && args[1] === "delete_queued") {
       }
       if (item.state === "active") {
         item.state = "completed";
-        item.outcome = "cancelled";
+        item.outcome = "canceled";
         item.failure = { kind: "cancelled", message: "The human stopped this work" };
       }
     }
