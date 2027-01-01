@@ -15,6 +15,7 @@ type Step = {
   code?: number;
   status?: Any;
   delayMs?: number;
+  waitForResolvedQuestion?: boolean;
   stderr?: string;
   readStdin?: boolean;
   json?: boolean;
@@ -41,6 +42,7 @@ type Store = {
   waits: number;
   nextRequest: number;
   deleteAttempts?: number;
+  stops?: number;
   moves?: number;
 };
 type Scenario = {
@@ -54,6 +56,8 @@ type Scenario = {
   createDelayMs?: number;
   setConfigDelayMs?: number;
   stopCode?: number;
+  /** Per-stop exit codes simulate an uncertain outcome followed by a confirmed retry. */
+  stopCodes?: number[];
   stopStderr?: string;
   deleteSending?: number;
   moveCode?: number;
@@ -143,7 +147,8 @@ function at(id: string, store = readStore()): Entry {
   return found;
 }
 function raw(event: Any): void {
-  appendFileSync(rawFile, `${JSON.stringify(event)}\n`);
+  const source = process.env.FAKE_RIVER_PILOT_EXTERNAL === "1" ? "external" : "adapter";
+  appendFileSync(rawFile, `${JSON.stringify({ ...event, source })}\n`);
 }
 function finish(value: unknown, code = 0): void {
   process.stdout.write(`${JSON.stringify(value)}\n`);
@@ -743,6 +748,14 @@ if (args[0] === "act" && args[1] === "delete_queued") {
   if (created) {
     fixture = step("send")!;
     advance("send");
+    // Tests can synchronize on submission without mistaking the later response
+    // log for proof that the native child is still processing a delayed turn.
+    raw({
+      request: "thread",
+      operation: "send-start",
+      threadId: args[2],
+      requestId: item.requestId,
+    });
     if (fixture.readStdin !== false) await readPrompt();
     if (fixture.delayMs) await sleep(fixture.delayMs);
     item = remember(scriptItem(fixture, args[2]!, item.requestId));
@@ -776,6 +789,16 @@ if (args[0] === "act" && args[1] === "delete_queued") {
   const fixture = step("wait");
   advance("wait");
   if (fixture?.delayMs) await sleep(fixture.delayMs);
+  if (fixture?.waitForResolvedQuestion) {
+    const deadline = Date.now() + 10_000;
+    while (isPending(at(args[2]!).requests[args[3]!]?.question)) {
+      if (Date.now() >= deadline) {
+        process.stderr.write("fake river-pilot: timed out waiting for its resolved question\n");
+        process.exit(69);
+      }
+      await sleep(10);
+    }
+  }
   const e = at(args[2]!);
   const previous = e.requests[args[3]!];
   if (!previous) {
@@ -802,6 +825,16 @@ if (args[0] === "act" && args[1] === "delete_queued") {
     status: visible,
   });
   // A finite inspection must return, including while work remains active.
+  if (
+    fixture?.waitForResolvedQuestion &&
+    (visible.question?.state === "resolved" ||
+      (visible.question === null && previous.question?.state === "resolved"))
+  ) {
+    // Native's wait loses its local question-winner race after a human answer:
+    // the exact request is still active, but this CLI exits Refused with no JSON.
+    process.stderr.write("fake river-pilot: These questions have already been answered\n");
+    process.exit(70);
+  }
   emitStatus({ ...visible, requestId: item.requestId, threadId: item.threadId }, fixture);
 } else if (args[0] === "backend" && args[1] === "request_status") {
   flags(2, ["threadId", "requestId"]);
@@ -841,8 +874,13 @@ if (args[0] === "act" && args[1] === "delete_queued") {
   finish(show(args[2]!));
 } else if (args[0] === "thread" && args[1] === "stop") {
   flags(3, []);
+  const stopAttempt = readStore().stops ?? 0;
+  const stopCode = scenario.stopCodes?.[stopAttempt] ?? scenario.stopCode;
+  change((s) => {
+    s.stops = (s.stops ?? 0) + 1;
+  });
   const stopped = at(args[2]!);
-  raw({ request: "thread", operation: "stop-start", threadId: args[2] });
+  raw({ request: "thread", operation: "stop-start", threadId: args[2], code: stopCode });
   if (scenario.stopDelayMs) await sleep(scenario.stopDelayMs);
   if (stopped.placement === "retired") {
     process.stderr.write(
@@ -864,6 +902,13 @@ if (args[0] === "act" && args[1] === "delete_queued") {
     process.stderr.write("fake river-pilot: no request is active; stop refused\n");
     process.exit(64);
   }
+  // A code-first stop is still native-active: the CLI's failure has not
+  // fabricated a terminal request. A later successful retry applies it.
+  if (stopCode) {
+    raw({ request: "thread", operation: "stop-failed", threadId: args[2], code: stopCode });
+    process.stderr.write(scenario.stopStderr ?? "stop failed");
+    process.exit(stopCode);
+  }
   change((s) => {
     const t = at(args[2]!, s);
     t.activeTurn = false;
@@ -883,9 +928,9 @@ if (args[0] === "act" && args[1] === "delete_queued") {
   });
   appendFileSync(`${log}.stops`, `${args[2]}\n`);
   raw({ request: "thread", operation: "stop", threadId: args[2], completed: true });
-  if (scenario.stopCode) {
+  if (stopCode) {
     process.stderr.write(scenario.stopStderr ?? "stop failed");
-    process.exitCode = scenario.stopCode;
+    process.exitCode = stopCode;
   } else finish({ done: "Stopped" });
 } else if (args[0] === "delete_queued") {
   flags(2, ["--ids", "--id"], ["--all", "--json"]);

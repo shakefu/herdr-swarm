@@ -77,6 +77,10 @@ type Turn = {
   handoffs: Map<string, string>;
   seenHandoffs: Set<string>;
   resolved: Set<string>;
+  /** Deferred native items remain bound to this exact turn and original status. */
+  deferred: Map<string, { ref: QuestionRef; status: string }>;
+  /** Only proven terminal or undelivered input bypasses the follow-up fence. */
+  admitFollowUp?: boolean;
   queued: boolean;
 };
 type Session = {
@@ -87,6 +91,8 @@ type Session = {
   models: Model[];
   running?: Turn;
   uncertain?: Turn;
+  /** Started + mutex-queued operations, including configuration mutations. */
+  operations: number;
   children: Set<Invocation>;
   forget?: () => void;
   exclusive: Promise<void>;
@@ -550,7 +556,12 @@ export class RiverPilotAcp {
   }
 
   exclusive<T>(session: Session, operation: () => Promise<T>): Promise<T> {
+    session.operations++;
     const result = session.exclusive.then(operation, operation);
+    void result.then(
+      () => session.operations--,
+      () => session.operations--,
+    );
     session.exclusive = result.then(
       () => undefined,
       () => undefined,
@@ -571,6 +582,12 @@ export class RiverPilotAcp {
         promptCapabilities: { image: false, audio: false, embeddedContext: false },
         mcpCapabilities: { http: false, sse: false },
         sessionCapabilities: { close: {} },
+      },
+      _meta: {
+        capabilities: {
+          // A retry Cancel after prompt is supported only for this explicit opt-in.
+          "herdr-swarm/cancelAfterPrompt": true,
+        },
       },
     };
   }
@@ -651,6 +668,7 @@ export class RiverPilotAcp {
         exclusive: Promise.resolve(),
         questions: new Map(),
         replies: new Set(),
+        operations: 0,
         closed: false,
       };
     };
@@ -706,6 +724,15 @@ export class RiverPilotAcp {
     params: SetSessionConfigOptionRequest,
   ): Promise<SetSessionConfigOptionResponse> {
     const session = this.session(params.sessionId);
+    // The operation has not entered the session mutex yet. Reject while any
+    // prompt is running or mutex-queued, rather than timing out behind it and
+    // allowing a later native child to apply a stale settings command.
+    if (session.operations > 0) {
+      throw RequestError.invalidRequest(
+        undefined,
+        "Change model or effort after the current turn and its remote cancellation have settled.",
+      );
+    }
     return this.exclusive(session, async () => {
       if (this.closing || session.closed) throw this.closingError();
       if (session.running || session.uncertain) {
@@ -795,7 +822,15 @@ export class RiverPilotAcp {
   cancel(id: string): void {
     const session = this.sessions.get(id);
     // Cancelling an idle or unknown session is deliberately a no-op.
-    if (session && !session.closed) void this.stop(session);
+    if (session && !session.closed) {
+      void this.stop(session).catch((error) => {
+        const failed = session.running ?? session.uncertain;
+        if (failed) session.uncertain = failed;
+        process.stderr.write(
+          `river-pilot-acp: cancellation for ${id} remains uncertain: ${excerpt((error as Error).message)}. No new prompt will be admitted until cancellation succeeds; retry session/cancel\n`,
+        );
+      });
+    }
   }
 
   async reapChild(invocation: Invocation, grace = CHILD_KILL_MS): Promise<void> {
@@ -845,6 +880,23 @@ export class RiverPilotAcp {
     turn.queued = text(status.state) === "queued";
   }
 
+  async resumeDeferred(session: Session, turn: Turn): Promise<boolean> {
+    // A no-question wait error is never evidence in itself. A fresh exact
+    // request_status read must show the original request active with no
+    // pending item before its keyed wait may resume. This cannot confirm a
+    // reply: only a later ordinary completed/replied response can do that.
+    let resumed = false;
+    for (const [key, deferred] of turn.deferred) {
+      const item: Json = { threadId: deferred.ref.holder, id: deferred.ref.itemId };
+      if (!(await this.settledQuestion(session, turn, item))) continue;
+      turn.resolved.add(key);
+      session.questions.delete(key);
+      turn.deferred.delete(key);
+      resumed = true;
+    }
+    return resumed;
+  }
+
   async invoke(
     session: Session,
     turn: Turn,
@@ -871,12 +923,25 @@ export class RiverPilotAcp {
     const stdinFailure = result.stdinError
       ? ` Prompt stdin delivery failed: ${result.stdinError}.`
       : "";
+    const sent = args[0] === "thread" && args[1] === "wait";
+    const deferredWait = sent;
     if (result.code === 69) {
       throw acpError(
         `River Pilot is unreachable or too old. The accepted prompt was not resent. Resume request ${turn.requestId} on ${session.id}; check ${this.handoffUrl(session.id)}. ${diagnostic}${stdinFailure}`,
       );
     }
     if (result.code === 70) {
+      // thread wait may lose the local winner race after the native human
+      // answers a deferred question. Recover only the exact item originally
+      // offered by this exact request, with active/null/no-pending evidence.
+      // A permission/usage refusal or replacement question is not completion.
+      if (
+        deferredWait &&
+        /questions[^\n]*already (?:been )?answered/i.test(diagnostic) &&
+        (await this.resumeDeferred(session, turn))
+      ) {
+        return undefined;
+      }
       throw acpError(
         `River Pilot refused the CLI call (approval or permissions). ${diagnostic}${stdinFailure}`,
       );
@@ -887,9 +952,28 @@ export class RiverPilotAcp {
       );
     }
     if (result.stdinError) {
+      // A usage failure that never read the initial prompt has no accepted
+      // native request to fence. Once a request has been sent, the same pipe
+      // error is not sufficient evidence of inactivity.
+      if (!sent && result.code === 64) {
+        // EX_USAGE rejects argv before this prompt is consumed. An early usage
+        // failure can close a pipe that already has banner output on it; that
+        // banner is not evidence of a native request. Other pipe
+        // failures remain uncertain because partial stdin may have arrived.
+        turn.admitFollowUp = true;
+      }
       throw acpError(
         `river-pilot ${args.slice(0, 3).join(" ")} exited ${result.code ?? result.signal}: ${diagnostic}${stdinFailure}`,
       );
+    }
+    if (
+      result.code === 1 &&
+      deferredWait &&
+      !result.stdout.trim() &&
+      absentItem(acpError(diagnostic)) &&
+      (await this.resumeDeferred(session, turn))
+    ) {
+      return undefined;
     }
     const status = result.stdout.trim() ? json(result.stdout, args.join(" ")) : {};
     this.observe(session, turn, status);
@@ -1092,6 +1176,7 @@ export class RiverPilotAcp {
       handoffs: new Map(),
       seenHandoffs: new Set(),
       resolved: new Set(),
+      deferred: new Map(),
       queued: true,
     };
     session.running = turn;
@@ -1172,6 +1257,12 @@ export class RiverPilotAcp {
           if (turn.cancelled) return await this.cancelled(turn);
           const failed = isObject(status.failed) ? text(status.failed.reason) : undefined;
           const failure = isObject(status.failure) ? text(status.failure.message) : failed;
+          // Only exact, explicitly terminal evidence bypasses the fence. A
+          // nonzero exit by itself can hide an answered-elsewhere race or an
+          // entirely different live request.
+          if (["completed", "failed", "stopped", "cancelled"].includes(text(status.state) ?? "")) {
+            turn.admitFollowUp = true;
+          }
           throw acpError(
             `River Pilot turn ${session.id} request ${turn.requestId} failed or stopped (${failure ?? detail}). ${excerpt(result.stderr.trim())}`,
           );
@@ -1198,6 +1289,14 @@ export class RiverPilotAcp {
       }
       if (turn.cancelled || error instanceof CancelPause) return await this.cancelled(turn);
       await turn.cancelPromise;
+      // An ACP transport/client error, a timed-out mutation, or an uncertain
+      // CLI result does not prove native completion. Keep this exact keyed turn
+      // as the stop fence after the SDK prompt promise has been withdrawn. A
+      // terminal request or a failed initial stdin delivery cannot fence a
+      // demonstrably safe same-session follow-up.
+      if (turn.cancelError === undefined && !turn.remoteFailure && !turn.admitFollowUp) {
+        session.uncertain = turn;
+      }
       throw error;
     } finally {
       // A follow-up waits for remote cancellation before it can create a turn.
@@ -1462,6 +1561,19 @@ export class RiverPilotAcp {
     const part = parts[0]!;
     const key = questionRefKey({ holder, itemId });
     if (turn.resolved.has(key)) return true;
+    const deferred = turn.deferred.get(key);
+    if (deferred) {
+      await this.handoff(
+        client,
+        session,
+        turn,
+        ref,
+        deferred.status === JSON.stringify(item)
+          ? deferred.ref.body
+          : `${body}\n\nThis item changed after it was deferred. Inspect and resolve it in River Pilot; it will not be answered through ACP.`,
+      );
+      return false;
+    }
     const options: PermissionOption[] = part.choices.map((value, index) => ({
       optionId: `option-${index}`,
       name: value,
@@ -1476,6 +1588,10 @@ export class RiverPilotAcp {
     const picked = await this.permission(client, session, turn, "question", itemId, body, options);
     if (turn.cancelled) throw new CancelPause();
     if (picked === "defer") {
+      turn.deferred.set(key, {
+        ref: { holder, itemId, requestId: turn.requestId, body },
+        status: JSON.stringify(item),
+      });
       await this.handoff(client, session, turn, ref, body);
       return false;
     }
@@ -1811,6 +1927,7 @@ export class RiverPilotAcp {
         exclusive: Promise.resolve(),
         questions: new Map(),
         replies: new Set(),
+        operations: 0,
         closed: true,
       });
     }
@@ -2053,18 +2170,20 @@ export async function runRiverPilotAcp(): Promise<void> {
   const hangup = () => onSignal(129);
   process.stdin.once("end", end);
   process.stdin.once("close", end);
-  process.once("SIGTERM", term);
-  process.once("SIGINT", interrupt);
-  process.once("SIGHUP", hangup);
+  process.on("SIGTERM", term);
+  process.on("SIGINT", interrupt);
+  process.on("SIGHUP", hangup);
   try {
     await connection.closed;
   } finally {
+    // The bridge may send SIGTERM after stdin EOF while a create's bounded
+    // rollback is still running. Keep reaping signals until that cleanup ends.
+    await adapter.shutdown();
     process.stdin.off("end", end);
     process.stdin.off("close", end);
     process.off("SIGTERM", term);
     process.off("SIGINT", interrupt);
     process.off("SIGHUP", hangup);
-    await adapter.shutdown();
     if (exitCode !== undefined) process.exitCode = exitCode;
   }
 }

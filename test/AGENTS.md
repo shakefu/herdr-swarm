@@ -35,6 +35,10 @@
   permissions, cancellation races/fences, failed native mutations, retirement
   evidence, close/shutdown races and signals, including real broken pipes.
   `HERDR_SWARM_TEST_BUNDLE=1` checks the bundle.
+- `river-pilot-bridge.test.ts`: the real River Pilot adapter under the real
+  bridge and authenticated control socket, with only the native CLI faked:
+  deferred native answers, settings fencing, keyed cancellation/error recovery,
+  and signal/EOF during create rollback.
 - `fake-hc.ts`: `startFakeHc`: an in-process fake herdr-core plus the `hc`
   shim it writes into the sandbox's `bin/`. Simulates terminals, labels,
   templates and machines (`--on`, `machine/tX`, `exec`, `file read`, `file write`,

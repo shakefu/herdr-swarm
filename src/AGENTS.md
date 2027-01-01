@@ -155,7 +155,13 @@
   only with fresh sidebar plus full-graph evidence, retaining failed closes
   for retry and interrupting local waiters on shutdown. Prompt-pipe errors
   retain CLI diagnostics and never mask cancellation or turn a partial write
-  into success. Only the CLI: no chat scraping or internal link.
+  into success. Deferred questions keep exact native identity across keyed
+  waits and require exact active/no-pending evidence after a native answer.
+  Unresolved prompt errors and cancellations retain their request fence;
+  post-prompt cancel retry is negotiated through the adapter's `_meta`
+  capability. Settings never queue behind session work. Signal handlers outlive
+  ACP EOF until bounded shutdown. Only the CLI: no chat scraping or internal
+  link.
 - `registry.ts`: the built-in agent table, user overrides, PATH lookup with
   the install-directory fallback (`findCommand`). Its `river-pilot-acp` entry
   runs this bundle's stdio-only subcommand, with no session MCP (`mcp: false`).
