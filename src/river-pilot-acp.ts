@@ -875,17 +875,27 @@ export class RiverPilotAcp {
   }
 
   observe(session: Session, turn: Turn, status: Json): void {
-    if (threadId(status) && threadId(status) !== session.id) {
-      throw acpError(
-        `River Pilot returned request status for unexpected thread ${threadId(status)}`,
-      );
+    const root = threadId(status);
+    const terminal = ["completed", "failed", "stopped", "cancelled"].includes(
+      text(status.state) ?? "",
+    );
+    if (root && root !== session.id) {
+      throw acpError(`River Pilot returned request status for unexpected thread ${root}`);
     }
     if (status.requestId !== undefined && text(status.requestId) !== turn.requestId) {
       throw acpError(
         `River Pilot returned unexpected requestId ${String(status.requestId)}; expected ${turn.requestId}`,
       );
     }
-    if (status.requestId !== undefined && !threadId(status)) {
+    if (terminal && !root) {
+      throw acpError("River Pilot terminal request status did not prove this root thread");
+    }
+    if (terminal && status.requestId === undefined) {
+      throw acpError("River Pilot terminal request status did not prove this exact request");
+    }
+    // Nonterminal question/approval responses from older CLIs may omit IDs;
+    // terminal evidence cannot: it can clear the fence or publish a reply.
+    if (status.requestId !== undefined && !root) {
       throw acpError("River Pilot omitted the root threadId from request status");
     }
     turn.queued = text(status.state) === "queued";
@@ -926,6 +936,11 @@ export class RiverPilotAcp {
       // cancellation fence. Only the initial message send can bypass it.
       if (args[1] === "send" && input !== undefined && (error as CliPreSpawnError)[CLI_PRE_SPAWN]) {
         turn.admitFollowUp = true;
+        if (turn.cancelled) throw new CancelPause();
+        throw acpError(
+          `${excerpt((error as Error).message)}; no request was created because the CLI never started; ` +
+            "restore the River Pilot CLI and retry the prompt in this session.",
+        );
       }
       if (turn.cancelled) throw new CancelPause();
       throw acpError(

@@ -256,8 +256,12 @@ The adapter keeps the returned request id and resumes the keyed `thread wait`
 after a CLI timeout, rather than sending the prompt again. A pre-spawn failure
 of the initial CLI send is known not to create its keyed request, so restoring
 the executable allows an immediate same-session follow-up without a pointless
-cancellation attempt. Any failure after the CLI spawns retains the cancellation
+cancellation attempt. Its error asks for that retry, not a wait on a request
+that does not exist. Any failure after the CLI spawns retains the cancellation
 fence unless explicit input-delivery or terminal evidence proves otherwise.
+Terminal evidence must identify both the matching root thread and exact keyed
+request before it can publish a reply or release the fence; malformed terminal
+responses leave cancellation required.
 Each CLI wait lasts six hours by default, but the adapter bounds individual
 inspections and backs off between them while the remote request continues.
 Only an item with the

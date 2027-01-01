@@ -74,8 +74,12 @@ not forwarded to the native thread. Text is delivered to `thread send ... -`
 on stdin. A returned request key is resumed with `thread wait`, never sent
 again after a local timeout. The CLI runner preserves whether its child emitted
 `spawn`; only an initial send that failed before that event is marked
-undelivered, so an immediate same-session follow-up needs no cancellation fence.
-Post-spawn failures and timeouts remain uncertain. Model and effort changes are
+undelivered, so an immediate same-session follow-up needs no cancellation fence;
+its error says to restore the CLI and retry that session rather than wait on a
+nonexistent request. Post-spawn failures and timeouts remain uncertain. A
+terminal observation must name both the matching root thread and exact request
+id before publishing a reply or releasing the fence; missing or mismatched ids
+leave its keyed cancellation required. Model and effort changes are
 rejected before entering the session mutex while a prompt is active or queued,
 so a timed-out change cannot apply later behind current work.
 
