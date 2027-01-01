@@ -262,7 +262,10 @@ partially answered; their full visible context and native thread link are
 handed off. A human answering that question first is accepted only when the
 exact original request is active with a null outcome and explicitly has no
 pending question or approval; an active native request has no request outcome,
-not a synthetic `answered` or `dismissed` value.
+not a synthetic `answered` or `dismissed` value. Close stops its owned turn,
+so dismissing a stale question ref also accepts that completed request with a
+known native terminal outcome and no pending items. This cleanup evidence never
+resumes a prompt; unknown states and outcomes stay held.
 
 Cancellation terminates owned waiting CLI processes and deletes only our keyed
 queue entry before checking that exact request. Only an exact request proven
