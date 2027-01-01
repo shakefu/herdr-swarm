@@ -37,7 +37,7 @@ export const RIVER_PILOT_RETIRE_TIMEOUT_MS = "HERDR_SWARM_RIVER_PILOT_RETIRE_TIM
 
 const DEFAULT_WAIT_SECS = 6 * 60 * 60;
 const DEFAULT_COMMAND_TIMEOUT_MS = 60_000;
-const DEFAULT_RETIRE_TIMEOUT_MS = 850;
+const DEFAULT_RETIRE_TIMEOUT_MS = 2000;
 const MAX_TIMER_MS = 2_147_000_000;
 const MAX_WAIT_SECS = Math.floor(MAX_TIMER_MS / 1000) - 30;
 const CHILD_KILL_MS = 500;
@@ -1763,8 +1763,9 @@ export class RiverPilotAcp {
   }
 
   async retireSession(session: Session): Promise<void> {
-    // The default fits the bridge's ~1 s session-close allowance. If stop,
-    // dismissal, safety reads, or move exceed it, leaving a visible thread is
+    // Allow an ordinary native stop plus the fresh retirement evidence. The
+    // default fits the bridge's 2.2 s supported-close allowance within its
+    // 3 s exit grace. If cleanup exceeds it, leaving a visible thread is
     // deliberate and recoverable; no detached process invents a completion.
     const budget = number(
       this.cli.env[RIVER_PILOT_RETIRE_TIMEOUT_MS],

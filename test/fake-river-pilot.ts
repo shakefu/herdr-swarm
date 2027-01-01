@@ -537,7 +537,7 @@ if (args[0] === "act" && args[1] === "delete_queued") {
     // Native Store::queued_message uses this exact error for a request whose
     // queue row is already gone (including completed and active requests).
     process.stderr.write("fake river-pilot: This message is no longer queued\n");
-    process.exit(64);
+    process.exit(1);
   }
   // Native Action outcomes are JSON null, not an object describing the deletion.
   finish(null);
