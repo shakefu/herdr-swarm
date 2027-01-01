@@ -3,7 +3,8 @@
 ## Layout
 
 - `cli.ts`: the only entry point; dispatches `run`, `agents`, `sessions`, `models`, `usage`, `ctl`,
-  `spawn`, `ls`, `mcp`, `a2a`, `tunnel` and the ops (`prompt`, `wait`, `read`,
+  `spawn`, `ls`, `mcp`, `a2a`, `tunnel`, the stdio-only `river-pilot-acp`,
+  and the ops (`prompt`, `wait`, `read`,
   `cancel`, `kill`, `answer`, `keys`, `answer-menu`, `command`, `config`, and a
   shepherd's `stop`, `adopt`, `release`), and `triage-label` and
   `triage-eval` over `gsd/corpus.ts`.
@@ -145,8 +146,15 @@
   `paths.ts` and types from `bridge.ts`, and is used by `spawn.ts`.
 - `ctl.ts`: `ctl` argument parsing, endpoint resolution (port label, token
   file), the socket client.
+- `river-pilot-acp.ts`: stdio ACP agent backed by River Pilot's CLI, one
+  thread per session. Idle `workflow create` in the ACP cwd, then send/wait
+  and stop; config offers from `backend models` and `act set_model`; exit-2
+  approval/option questions map to ACP permissions, other questions hand off
+  visibly while waiting; client stdin closure stops its remote turns. Only the
+  CLI: no chat scraping or internal link.
 - `registry.ts`: the built-in agent table, user overrides, PATH lookup with
-  the install-directory fallback (`findCommand`).
+  the install-directory fallback (`findCommand`). Its `river-pilot-acp` entry
+  runs this bundle's stdio-only subcommand, with no session MCP (`mcp: false`).
 - `gsd/`: the GSD rules layer ported from shepherd, wired into a
   `--gsd` shepherd through `next.ts` (`nextFor`: a terminal record to the
   suggestion a `done` carries, `GsdNext`; `Caps`, the confirmed advances

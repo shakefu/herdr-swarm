@@ -20,6 +20,15 @@
   on each key, for the `answer_menu` tests, and `INPUT_BOX`
   (`inputBoxArgv`), Claude Code's input box holding a suggestion or a
   draft, for the `command` tests.
+- `fake-river-pilot.ts`: a files-only fake River Pilot CLI. Its sandbox
+  scenario scripts `call`, model listing, create, send/wait, answer, approve
+  and stop; argv and signal logs assert routing and cancellation. Short-lived
+  invocations advance their cursors in the sandbox, never a real daemon.
+- `river-pilot-acp.test.ts`: the real CLI subcommand under an ACP client:
+  idle thread creation in cwd, text replies and one-chunk updates, dynamic
+  config selections and updates, timeouts resumed by request id, failure
+  exit codes, approvals/questions, handoffs, paused queues, cancellation and
+  client-disconnect shutdown; `HERDR_SWARM_TEST_BUNDLE=1` checks the bundle.
 - `fake-hc.ts`: `startFakeHc`: an in-process fake herdr-core plus the `hc`
   shim it writes into the sandbox's `bin/`. Simulates terminals, labels,
   templates and machines (`--on`, `machine/tX`, `exec`, `file read`, `file write`,
