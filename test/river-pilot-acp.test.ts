@@ -43,6 +43,7 @@ type Step = {
   delayMs?: number;
   stderr?: string;
   readStdin?: boolean;
+  json?: boolean;
 };
 type Scenario = {
   models?: Record<string, unknown>;
@@ -521,10 +522,16 @@ describe("river-pilot-acp", () => {
     expect(stdinPrompts()).toEqual(["follow-up"]);
   });
 
-  it("keeps CLI diagnostics when the prompt pipe breaks and admits a same-session follow-up", async () => {
+  it("keeps CLI diagnostics when a banner-only prompt pipe breaks and admits a same-session follow-up", async () => {
     const c = await open({
+      launcherPrefix: true,
       sends: [
-        { code: 64, readStdin: false, stderr: "reader exited before consuming prompt" },
+        {
+          code: 64,
+          readStdin: false,
+          json: false,
+          stderr: "reader exited before consuming prompt",
+        },
         done("Same session recovered"),
       ],
     });

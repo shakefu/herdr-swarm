@@ -530,6 +530,12 @@ export class RiverPilotAcp {
           throw acpError(
             `River Pilot returned success but its prompt stdin write failed: ${result.stdinError}. ${diagnostic}`,
           );
+        // Never require or resume from a status when the original prompt was
+        // truncated. A launcher can leave only a non-JSON banner on stdout.
+        if (result.stdinError)
+          throw acpError(
+            `river-pilot ${args.slice(0, 3).join(" ")} exited ${result.code ?? result.signal}: ${diagnostic}${stdinFailure}`,
+          );
         const status = result.stdout.trim() ? json(result.stdout, args.join(" ")) : {};
         requestId ??= text(status.requestId);
         const id = threadId(status) ?? session.id;
@@ -547,11 +553,6 @@ export class RiverPilotAcp {
         if (result.code === 1)
           throw acpError(
             `River Pilot turn ${id}${requestId ? ` request ${requestId}` : ""} failed or stopped (${detail}). ${excerpt(result.stderr.trim())}${stdinFailure}`,
-          );
-        // Never resume or hand off a turn whose original prompt was truncated.
-        if (result.stdinError)
-          throw acpError(
-            `river-pilot ${args.slice(0, 3).join(" ")} exited ${result.code ?? result.signal}: ${diagnostic}${stdinFailure}`,
           );
         if (result.code === 3) {
           if (!requestId)
