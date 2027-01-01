@@ -1,125 +1,618 @@
 /**
- * A fake for the slice of the River Pilot CLI used by river-pilot-acp.
- * Every invocation is appended as JSON argv to FAKE_RIVER_PILOT_LOG; prompts
- * go to .stdin and completed stops to .stops. The fixture file takes
- * {create, models, sends: [{code, status, delayMs, readStdin, json}], waits: [...],
- * setConfig: [...], stopDelayMs}. Every command is local and files-only.
+ * File-backed, files-only fake for the native River Pilot CLI slice used by
+ * river-pilot-acp. Each invocation logs argv and reloads this store; no daemon,
+ * application, or live River Pilot thread is used. --key IDs follow the CLI's
+ * SHA-256 derivation, and request questions/approvals have native item/threadId
+ * nesting (with a deliberately overrideable item for malformed-response tests).
  */
+import { createHash, randomUUID } from "node:crypto";
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 
+// The protocol-shaped fixture values intentionally include unknown properties.
+/* eslint-disable @typescript-eslint/no-explicit-any */
+type Any = Record<string, any>;
 type Step = {
   code?: number;
-  status?: Record<string, unknown>;
+  status?: Any;
   delayMs?: number;
   stderr?: string;
   readStdin?: boolean;
   json?: boolean;
 };
-const log = process.env.FAKE_RIVER_PILOT_LOG!;
-const scenario = JSON.parse(readFileSync(process.env.FAKE_RIVER_PILOT_SCENARIO!, "utf8")) as {
-  models?: Record<string, unknown>;
+type Entry = {
+  id: string;
+  root_id: string;
+  workflow_id: string;
+  _status: string;
+  activeTurn: boolean;
+  placement: string;
+  hold: string;
+  queue: Any[];
+  requests: Record<string, Any>;
+  messages: Any[];
+  model?: string;
+  effort?: string;
+  [key: string]: any;
+};
+type Store = {
+  threads: Record<string, Entry>;
+  createKeys: Record<string, string>;
+  sends: number;
+  waits: number;
+  nextRequest: number;
+  deleteAttempts?: number;
+  moves?: number;
+};
+type Scenario = {
+  models?: Any;
   sends?: Step[];
   waits?: Step[];
-  create?: Record<string, unknown>;
+  create?: Any;
   setConfig?: Step[];
   launcherPrefix?: boolean;
   stopDelayMs?: number;
+  createDelayMs?: number;
+  setConfigDelayMs?: number;
+  stopCode?: number;
+  stopStderr?: string;
+  deleteSending?: number;
+  moveCode?: number;
+  moveStderr?: string;
+  moveFailures?: number;
+  moveDelayMs?: number;
+  detailsCode?: number;
+  detailsStderr?: string;
+  dismissCode?: number;
+  dismissStderr?: string;
+  ignoreSigterm?: boolean;
+  initial?: Partial<Entry>;
+  store?: Store;
+  messages?: Any[];
+  workflow?: Any;
 };
-appendFileSync(log, `${JSON.stringify(process.argv.slice(2))}\n`);
 
+const log = process.env.FAKE_RIVER_PILOT_LOG!;
+const scenarioFile = process.env.FAKE_RIVER_PILOT_SCENARIO!;
+const storeFile = `${scenarioFile}.store`;
+const scenario = JSON.parse(readFileSync(scenarioFile, "utf8")) as Scenario;
+const argv = process.argv.slice(2);
+let args = [...argv];
+if (args[0] === "daemon" && args[1] === "cli") args = args.slice(2);
+const command = args.slice(0, 2).join(" ");
+const rawFile = `${log}.raw`;
+appendFileSync(log, `${JSON.stringify(argv)}\n`);
 process.on("SIGTERM", () => {
   appendFileSync(process.env.FAKE_RIVER_PILOT_SIGNAL_LOG || `${log}.signals`, "SIGTERM\n");
-  process.exit(143);
+  if (!scenario.ignoreSigterm) process.exit(143);
 });
+if (scenario.launcherPrefix && command !== "call") {
+  process.stdout.write("Opening River Pilot in a desktop window.\n");
+}
 
-let args = process.argv.slice(2);
-if (args[0] === "daemon" && args[1] === "cli") args = args.slice(2);
-if (scenario.launcherPrefix) process.stdout.write("Opening River Pilot in a desktop window.\n");
-
-const fail = (message: string): never => {
-  process.stderr.write(`fake river-pilot: ${message}\n`);
-  process.exit(64);
-};
-const done = (result: unknown, code = 0): void => {
-  process.stdout.write(`${JSON.stringify(result)}\n`);
+function idFor(kind: string, key?: string): string {
+  if (!key) return randomUUID();
+  const bytes = createHash("sha256").update(`river-pilot ${kind}\0${key}`).digest();
+  const uuid = bytes.subarray(0, 16);
+  uuid[6] = (uuid[6]! & 0x0f) | 0x80;
+  uuid[8] = (uuid[8]! & 0x3f) | 0x80;
+  const hex = uuid.toString("hex");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+function entry(id: string, key?: string): Entry {
+  return {
+    id,
+    root_id: id,
+    workflow_id: idFor("workflow", key),
+    _status: "idle",
+    activeTurn: false,
+    placement: "active",
+    hold: "",
+    model: "river/test/model-1",
+    effort: "medium",
+    ...scenario.initial,
+    // Identity cannot be overridden by a shallow initial fixture.
+    requests: { ...(scenario.initial?.requests ?? {}) },
+    queue: [...(scenario.initial?.queue ?? [])],
+    messages: [...(scenario.initial?.messages ?? scenario.messages ?? [])],
+  };
+}
+function readStore(): Store {
+  if (existsSync(storeFile)) return JSON.parse(readFileSync(storeFile, "utf8")) as Store;
+  return structuredClone(
+    scenario.store ?? { threads: {}, createKeys: {}, sends: 0, waits: 0, nextRequest: 1 },
+  );
+}
+function writeStore(store: Store): void {
+  writeFileSync(storeFile, JSON.stringify(store));
+}
+function change<T>(fn: (store: Store) => T): T {
+  const store = readStore();
+  const value = fn(store);
+  writeStore(store);
+  return value;
+}
+function at(id: string, store = readStore()): Entry {
+  const found = store.threads[id];
+  if (!found) {
+    process.stderr.write(`fake river-pilot: thread not found: ${id}\n`);
+    process.exit(64);
+  }
+  return found;
+}
+function raw(event: Any): void {
+  appendFileSync(rawFile, `${JSON.stringify(event)}\n`);
+}
+function finish(value: unknown, code = 0): void {
+  process.stdout.write(`${JSON.stringify(value)}\n`);
   process.exitCode = code;
-};
+}
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-const doneStatus = (): Step => ({
-  code: 0,
-  status: { state: "completed", outcome: "replied", reply: "fake reply" },
-});
-
-/** Strict argv parsing catches adapter options that this CLI does not support. */
-function flags(start: number, valueFlags: string[], switchFlags: string[] = ["--json"]): void {
+function flags(start: number, values: string[], switches: string[] = ["--json"]): void {
   const seen = new Set<string>();
   for (let n = start; n < args.length; n++) {
-    const flag = args[n]!;
-    if (seen.has(flag) || (!valueFlags.includes(flag) && !switchFlags.includes(flag))) {
-      fail(`unsupported or repeated argument ${flag}`);
+    const arg = args[n]!;
+    const flag = arg.includes("=") ? arg.slice(0, arg.indexOf("=")) : arg;
+    if (seen.has(flag) || (!values.includes(flag) && !switches.includes(flag))) {
+      process.stderr.write(`fake river-pilot: unsupported or repeated argument ${arg}\n`);
+      process.exit(64);
     }
     seen.add(flag);
-    if (valueFlags.includes(flag)) {
-      if (n + 1 >= args.length) fail(`${flag} requires a value`);
+    if (values.includes(flag) && !arg.includes("=")) {
+      if (n + 1 >= args.length) {
+        process.stderr.write(`fake river-pilot: ${flag} requires a value\n`);
+        process.exit(64);
+      }
       n++;
     }
   }
 }
+function option(name: string): string | undefined {
+  const inline = args.find((a) => a.startsWith(`${name}=`));
+  if (inline) return inline.slice(name.length + 1);
+  const i = args.indexOf(name);
+  return i < 0 ? undefined : args[i + 1];
+}
+function step(kind: "send" | "wait"): Step | undefined {
+  const index = readStore()[kind === "send" ? "sends" : "waits"];
+  const scripted = (kind === "send" ? scenario.sends : scenario.waits)?.[index];
+  if (scripted) return scripted;
+  // Sending defaults to a useful standalone fixture. Waiting instead resumes
+  // the exact stored request: cancellation, answers and Sending transitions
+  // must never be overwritten by a fabricated successful default reply.
+  return kind === "send"
+    ? { code: 0, status: { state: "completed", outcome: "replied", reply: "fake reply" } }
+    : undefined;
+}
+function advance(kind: "send" | "wait"): void {
+  change((s) => void s[kind === "send" ? "sends" : "waits"]++);
+}
 
-async function prompt(): Promise<void> {
+/** Convert convenient flat test fixtures, preserving an explicitly nested item. */
+function normalizeStatus(flat: Any, threadId: string, requestId: string): Any {
+  const state = flat.state ?? "active";
+  const outcome = flat.outcome ?? (state === "completed" ? "replied" : "pending");
+  const reply = flat.reply ?? "";
+  const result: Any = {
+    ...flat,
+    threadId: flat.threadId ?? threadId,
+    requestId: flat.requestId ?? requestId,
+    state,
+    outcome,
+    reply,
+  };
+  if (Object.hasOwn(flat, "question") && flat.question) {
+    const q = flat.question;
+    const holder = q.threadId ?? threadId;
+    const id = flat.questionId ?? q.id;
+    const body = q.request
+      ? { ...q, id, threadId: holder, kind: "question", state: q.state ?? "pending" }
+      : {
+          id,
+          threadId: holder,
+          kind: "question",
+          text: q.text ?? q.question ?? "Which approach should I use?",
+          state: q.state ?? "pending",
+          request: {
+            id: q.id ?? id,
+            question: true,
+            blocking: true,
+            // `dismissed: false` is omitted by native serde serialization.
+            questions: q.questions ?? [q],
+            ...(q.form ? { form: q.form } : {}),
+          },
+        };
+    result.question = { ...body, ...(q.item ?? {}) };
+  } else result.question = null;
+  if (Object.hasOwn(flat, "approval") && flat.approval) {
+    const a = flat.approval;
+    const holder = a.threadId ?? threadId;
+    result.approval = {
+      id: flat.approvalId ?? a.id,
+      threadId: holder,
+      kind: "approval",
+      text: a.text ?? a.title ?? "Allow tool?",
+      state: a.state ?? "pending",
+      request: a.request ?? {
+        id: a.id,
+        question: false,
+        blocking: true,
+        // `dismissed: false` is omitted by native serde serialization.
+      },
+      ...(a.item ?? {}),
+    };
+  } else result.approval = null;
+  return result;
+}
+function scriptItem(fixture: Step | undefined, threadId: string, requestId: string): Any {
+  if (!fixture) return normalizeStatus({}, threadId, requestId);
+  const defaults =
+    fixture.code === 0
+      ? { state: "completed", outcome: "replied" }
+      : fixture.code === 1
+        ? { state: "completed", outcome: "stopped" }
+        : { state: "active", outcome: "pending" };
+  return normalizeStatus({ ...defaults, ...(fixture.status ?? {}) }, threadId, requestId);
+}
+function remember(item: Any): Any {
+  return change((s) => {
+    const e = at(item.threadId, s);
+    e.requests[item.requestId] = { ...item, model: e.model, effort: e.effort };
+    const { question, approval, state } = item;
+    e.hold = isPending(question) || isPending(approval) || state === "paused" ? "request" : "";
+    if (state === "queued") {
+      // Queueing our request must not settle an unrelated active human turn.
+      e._status = e.activeTurn ? "running" : "queued";
+    } else {
+      e.activeTurn = !["completed", "failed", "stopped", "cancelled"].includes(state);
+      e._status = e.activeTurn ? "running" : "idle";
+    }
+    if (item.outcome === "replied" && item.reply) {
+      appendFileSync(`${log}.messages`, `${JSON.stringify(item.reply)}\n`);
+      e.messages.push({
+        id: `assistant:${item.requestId}`,
+        role: "assistant",
+        text: item.reply,
+        content: [{ type: "text", text: item.reply }],
+      });
+    }
+    return structuredClone(item);
+  });
+}
+function request(threadId: string, key?: string): { item: Any; created: boolean } {
+  const id = idFor(`request ${threadId}`, key);
+  const store = readStore();
+  const e = at(threadId, store);
+  if (e.requests[id]) return { item: structuredClone(e.requests[id]), created: false };
+  const queued = e.queue.length > 0 || e.activeTurn || e._status === "running";
+  const item = normalizeStatus(
+    queued
+      ? { state: "queued", outcome: "queued", queue: structuredClone(e.queue[0]) }
+      : { state: "active", outcome: "pending" },
+    threadId,
+    id,
+  );
+  item.key = key;
+  remember(item);
+  if (queued) change((s) => void at(threadId, s).queue.push({ id, key }));
+  return { item, created: true };
+}
+function statusCode(item: Any): number {
+  if (item.code !== undefined) return item.code;
+  if (["completed", "replied"].includes(item.state) || item.outcome === "replied") return 0;
+  if (
+    ["failed", "stopped", "cancelled", "interrupted"].includes(item.state) ||
+    ["failed", "stopped", "cancelled", "interrupted"].includes(item.outcome)
+  )
+    return 1;
+  if (
+    isPending(item.question) ||
+    isPending(item.approval) ||
+    ["paused", "queued", "waiting"].includes(item.state) ||
+    ["queued", "answered", "dismissed", "needs_human"].includes(item.outcome)
+  )
+    return 2;
+  return 3;
+}
+function emitStatus(item: Any, step?: Step): void {
+  const code = step?.code ?? statusCode(item);
+  if (step?.stderr) process.stderr.write(step.stderr);
+  if (step?.json === false) {
+    process.exitCode = code;
+    return;
+  }
+  finish(item, code);
+}
+async function readPrompt(): Promise<void> {
   let text = "";
   process.stdin.setEncoding("utf8");
   for await (const chunk of process.stdin) text += chunk;
-  if (!text.trim()) fail("prompt on stdin is empty");
+  if (!text.trim()) {
+    process.stderr.write("fake river-pilot: prompt on stdin is empty\n");
+    process.exit(64);
+  }
   appendFileSync(`${log}.stdin`, `${JSON.stringify(text)}\n`);
 }
-
-async function status(kind: "send" | "wait"): Promise<void> {
-  // The real CLI is stateless; each adapter invocation is a fresh process too.
-  // Keep the fake's cursor outside that process, in its test sandbox.
-  const stateFile = `${process.env.FAKE_RIVER_PILOT_SCENARIO}.state`;
-  const state: Record<"send" | "wait", number> = existsSync(stateFile)
-    ? JSON.parse(readFileSync(stateFile, "utf8"))
-    : { send: 0, wait: 0 };
-  const list = kind === "send" ? (scenario.sends ?? [doneStatus()]) : (scenario.waits ?? []);
-  const step = list[state[kind]++];
-  writeFileSync(stateFile, JSON.stringify(state));
-  if (!step) {
-    done(
-      {
-        threadId: args[2],
-        requestId: "rp-request-1",
-        state: "failed",
-        outcome: "stopped",
-        reply: `fake ${kind} script exhausted`,
-      },
-      1,
-    );
-    return;
-  }
-  if (kind === "send" && step.readStdin !== false) await prompt();
-  if (step.delayMs) await sleep(step.delayMs);
-  if (step.stderr) process.stderr.write(step.stderr);
-  if (step.json === false) {
-    process.exitCode = step.code;
-    return;
-  }
-  const base = {
-    threadId: args[2],
-    requestId: "rp-request-1",
-    thread: { id: args[2] },
-    ...(kind === "send" ? { sent: true } : {}),
-    state: step.code === 1 ? "failed" : step.code === 0 ? "completed" : "running",
-    outcome: step.code === 1 ? "failed" : step.code === 0 ? "replied" : "pending",
+function isPending(item: Any | null | undefined): boolean {
+  return item?.state === "pending" && item.request?.dismissed !== true;
+}
+function choiceLabel(choice: Any): string | undefined {
+  if (typeof choice === "string") return choice;
+  return choice?.label ?? choice?.value ?? choice?.name ?? choice?.id;
+}
+function resolveItem(
+  threadId: string,
+  kind: "question" | "approval",
+  id: string,
+  choose?: string,
+): Any {
+  return change((s) => {
+    // Native approve_in/answer are scoped to the actual holder thread, not
+    // merely to a request that happens to mirror that item on its parent.
+    at(threadId, s);
+    for (const owner of Object.values(s.threads)) {
+      for (const item of Object.values(owner.requests)) {
+        const holder = item[kind];
+        if (
+          holder?.id !== id ||
+          holder.threadId !== threadId ||
+          holder.kind !== kind ||
+          !isPending(holder) ||
+          holder.request?.id !== id ||
+          holder.request?.question !== (kind === "question")
+        )
+          continue;
+        if (kind === "question") {
+          const questions = holder.request?.questions;
+          if (!Array.isArray(questions) || questions.length !== 1) {
+            process.stderr.write("fake river-pilot: --choose requires exactly one question\n");
+            process.exit(64);
+          }
+          const q = questions[0];
+          const choices = Array.isArray(q.options) ? q.options.map(choiceLabel) : [];
+          if (
+            q.multiple === true ||
+            q.multiSelect === true ||
+            !choose ||
+            choices.some((choice: unknown) => typeof choice !== "string") ||
+            !choices.includes(choose)
+          ) {
+            process.stderr.write(
+              `fake river-pilot: invalid or incomplete choice ${String(choose)}\n`,
+            );
+            process.exit(64);
+          }
+          q.answer = { selected: [choose], skipped: false };
+        }
+        // Native resolution retains the Item. Only its pending state changes.
+        holder.state = "resolved";
+        item.outcome = "answered";
+        item.state = "active";
+        owner.hold = "";
+        owner.activeTurn = true;
+        owner._status = "running";
+        return structuredClone(holder);
+      }
+    }
+    process.stderr.write(`fake river-pilot: no pending ${kind}: ${id}\n`);
+    process.exit(64);
+  });
+}
+function sidebar(e: Entry): Any {
+  const request = Object.values(e.requests).find(
+    (r) => r.question?.threadId === e.id && isPending(r.question),
+  );
+  const question = request?.question;
+  const approval = Object.values(e.requests).find(
+    (r) => r.approval?.threadId === e.id && isPending(r.approval),
+  )?.approval;
+  const result: Any = {
+    id: e.id,
+    title: e.title,
+    parent: e.parent ?? null,
+    status: e._status,
+    activeTurn: e.activeTurn,
+    placement: e.placement,
+    queued: e.queue.length,
+    model: e.model,
+    effort: e.effort,
+    // Native pending sidebar entries are summaries, never full Item objects.
+    ...(question
+      ? {
+          pendingQuestion: {
+            id: question.id,
+            at: question.at ?? "2027-01-01T00:00:00Z",
+            questions: (question.request?.questions ?? []).map((q: Any) => ({
+              id: q.id,
+              question: q.question,
+              options: q.options,
+            })),
+          },
+        }
+      : {}),
+    ...(approval
+      ? {
+          pendingApproval: {
+            id: approval.id,
+            text: approval.text,
+            at: approval.at ?? "2027-01-01T00:00:00Z",
+          },
+        }
+      : {}),
   };
-  done({ ...base, ...step.status }, step.code);
+  // Native omits queuePaused when false. Preserve an explicitly invalid value
+  // so fail-closed tests cannot accidentally turn it into an ordinary false.
+  if (e.queuePaused) result.queuePaused = e.queuePaused;
+  return result;
+}
+function show(threadId: string): Any {
+  const e = at(threadId);
+  if (e.placement === "retired") return { thread: null, messages: structuredClone(e.messages) };
+  return { thread: sidebar(e), messages: structuredClone(e.messages) };
+}
+function fullState(threadId: string): Any {
+  const e = at(threadId);
+  const question = Object.values(e.requests).find(
+    (r) => r.question?.threadId === e.id && isPending(r.question),
+  )?.question;
+  const state: Any = {
+    threadId: e.id,
+    title: e.title,
+    status: e._status,
+    activeTurn: e.activeTurn,
+    placement: e.placement,
+    parent: e.parent ?? null,
+    delegation: e.delegation ?? null,
+    queuePaused: e.queuePaused === true,
+    blockedOnQuestion: !!question,
+    pendingQuestion: question ?? null,
+    queued: structuredClone(e.queue),
+    runningTools: [],
+    waitingOnTools: [],
+    compacting: false,
+    unresolvedWork: false,
+    requests: Object.values(e.requests).filter((r) => r.state !== "completed"),
+    peerInbox: [],
+    pendingAnswers: [],
+    children: [],
+    incomingRequests: [],
+    outgoingRequests: [],
+    needsHuman: [],
+    resolvedNeeds: [],
+    // Entry.state can expose graph work absent from the sidebar, or malformed
+    // native data, without weakening the happy-path fixture.
+    ...(e.state ?? {}),
+  };
+  return structuredClone(state);
 }
 
-if (args[0] === "call") {
+if (args[0] === "act" && args[1] === "delete_queued") {
+  flags(2, ["id", "request"]);
+  const idField = args.find((a) => a.startsWith("id="))?.slice(3);
+  const requestId = args.find((a) => a.startsWith("request="))?.slice(8);
+  if (!idField || !requestId) {
+    process.stderr.write(
+      "fake river-pilot: delete_queued requires id=<thread> request=<requestId>\n",
+    );
+    process.exit(64);
+  }
+  const result: Any = change((s) => {
+    const e = at(idField, s);
+    s.deleteAttempts = (s.deleteAttempts ?? 0) + 1;
+    const queued = e.queue.some(
+      (q) => q.id === requestId || q.requestId === requestId || q.key === requestId,
+    );
+    if (queued && s.deleteAttempts <= (scenario.deleteSending ?? 0)) {
+      // A Sending queue row has left the deletion path but is not completed.
+      e.queue = e.queue.filter(
+        (q) => q.id !== requestId && q.requestId !== requestId && q.key !== requestId,
+      );
+      const request = e.requests[requestId];
+      if (request) {
+        request.state = "active";
+        request.outcome = "pending";
+      }
+      e.activeTurn = true;
+      e._status = "running";
+      return { threadId: e.id, requestId, removed: true, sending: true };
+    }
+    const before = e.queue.length;
+    e.queue = e.queue.filter(
+      (q) => q.id !== requestId && q.requestId !== requestId && q.key !== requestId,
+    );
+    const removed = before !== e.queue.length;
+    if (removed && e.requests[requestId]) {
+      const request = e.requests[requestId];
+      request.state = "completed";
+      request.outcome = "cancelled";
+      // Deleting only our queue entry cannot stop a foreign active turn.
+    }
+    return { threadId: e.id, requestId, removed };
+  });
+  raw({ request: "act", operation: "delete_queued", ...result });
+  if (result.sending) {
+    process.stderr.write("fake river-pilot: request is already being sent\n");
+    process.exit(70);
+  }
+  // Native Action outcomes are JSON null, not an object describing the deletion.
+  finish(null);
+} else if (args[0] === "workflow" && args[1] === "dismiss_question") {
+  flags(2, ["--thread", "id"], ["--json"]);
+  const id = args.find((a) => a.startsWith("id="))?.slice(3);
+  const thread = option("--thread");
+  if (!id || !thread) {
+    process.stderr.write("fake river-pilot: dismiss_question requires --thread and id=<item>\n");
+    process.exit(64);
+  }
+  change((s) => {
+    const e = at(thread, s);
+    let found = false;
+    for (const request of Object.values(e.requests)) {
+      const holder = request.question;
+      if (!holder || holder.threadId !== thread || holder.id !== id) continue;
+      if (holder.state === "resolved") {
+        if (holder.request?.dismissed === true) return;
+        process.stderr.write("fake river-pilot: These questions have already been answered\n");
+        process.exit(64);
+      }
+      if (!isPending(holder)) continue;
+      holder.state = "resolved";
+      holder.request.dismissed = true;
+      for (const q of holder.request.questions ?? []) q.answer = { selected: [], skipped: true };
+      // Dismissal retains the Item and does not fabricate completion of its request.
+      found = true;
+    }
+    if (!found) {
+      process.stderr.write("fake river-pilot: no pending question; already answered\n");
+      process.exit(64);
+    }
+    e.hold = "";
+  });
+  raw({ request: "workflow", operation: "dismiss_question", threadId: thread, id });
+  if (scenario.dismissCode) {
+    process.stderr.write(scenario.dismissStderr ?? "dismissal failed");
+    process.exitCode = scenario.dismissCode;
+  } else finish(null);
+} else if (args[0] === "call") {
   flags(2, []);
   const call = JSON.parse(args[1]!);
-  if (call.request === "backend" && call.method === "models") {
-    done(
+  raw({ ...call, cwd: call.input?.cwd });
+  if (call.request === "backend" && call.method === "request_status") {
+    const e = at(call.params.threadId);
+    const item = e.requests[call.params.requestId];
+    if (!item) {
+      process.stderr.write(`fake river-pilot: no request ${call.params.requestId}\n`);
+      process.exit(64);
+    }
+    raw({
+      request: "backend",
+      method: "request_status",
+      threadId: e.id,
+      requestId: item.requestId,
+      state: item.state,
+    });
+    finish({
+      ...item,
+      requestId: item.requestId,
+      thread: { status: e._status, queuePaused: e.queuePaused === true, placement: e.placement },
+    });
+  } else if (call.request === "workflow" && call.operation === "details") {
+    if (
+      call.input?.id !== call.threadId ||
+      call.input?.view !== "state" ||
+      call.input?.agentRead !== true
+    ) {
+      process.stderr.write(
+        "fake river-pilot: details requires the exact id, state view and agentRead\n",
+      );
+      process.exit(64);
+    }
+    raw({ request: "workflow", operation: "details", threadId: call.threadId, view: "state" });
+    if (scenario.detailsCode) {
+      process.stderr.write(scenario.detailsStderr ?? "state read failed");
+      process.exitCode = scenario.detailsCode;
+    } else finish(fullState(call.threadId));
+  } else if (call.request === "backend" && call.method === "models") {
+    finish(
       scenario.models ?? {
         models: [
           { id: "river/test/model-1", model: "Test one", efforts: ["low", "medium", "high"] },
@@ -128,43 +621,258 @@ if (args[0] === "call") {
       },
     );
   } else if (call.request === "workflow" && call.operation === "create") {
-    // Match session::Request's rename_all_fields = "camelCase". Do not let
-    // this fake normalize the snake_case spelling the real daemon rejects.
     if ("thread_id" in call || typeof call.threadId !== "string" || !call.threadId) {
-      fail("malformed workflow create: threadId is required (camelCase, not thread_id)");
-    } else if (scenario.create) done(scenario.create);
-    else
-      done({
-        id: call.threadId,
+      process.stderr.write(
+        "fake river-pilot: malformed workflow create: threadId is required (camelCase, not thread_id)\n",
+      );
+      process.exit(64);
+    }
+    const store = readStore();
+    let id: string = store.createKeys[call.threadId] ?? "";
+    if (!id) {
+      // A new creation returns the actual root id; the key normally requests it.
+      id = scenario.create?.id ?? call.threadId;
+      store.createKeys[call.threadId] = id;
+      store.threads[id] = entry(id, call.threadId);
+      store.threads[id]!.model = call.input.model ?? store.threads[id]!.model;
+      store.threads[id]!.effort = call.input.effort ?? store.threads[id]!.effort;
+      writeStore(store);
+    }
+    if (scenario.createDelayMs) await sleep(scenario.createDelayMs);
+    if (scenario.create && scenario.create.code && scenario.create.code !== 0) {
+      process.stderr.write(scenario.create.stderr ?? "fake create failed");
+      process.exitCode = scenario.create.code;
+    } else {
+      const created = store.threads[id]!;
+      finish({
+        ...(scenario.workflow ?? {}),
+        ...(scenario.create ?? {}),
+        id,
         cwd: call.input.cwd,
         title: call.input.title,
-        model: call.input.model ?? "river/test/model-1",
-        effort: call.input.effort ?? "medium",
+        model: scenario.create?.model ?? created.model,
+        effort: scenario.create?.effort ?? created.effort,
       });
+    }
   } else if (call.request === "act" && call.action?.action === "set_model") {
-    done({ id: call.action.id, model: call.action.model, effort: call.action.effort });
+    raw(call);
+    if (scenario.setConfigDelayMs) await sleep(scenario.setConfigDelayMs);
+    const e = at(call.action.id);
+    e.model = call.action.model;
+    e.effort = call.action.effort;
+    change((s) => {
+      at(call.action.id, s).model = call.action.model;
+      at(call.action.id, s).effort = call.action.effort;
+    });
+    raw({ request: "act", action: call.action });
+    finish({ id: e.id, model: e.model, effort: e.effort });
   } else {
-    fail(`unsupported call ${args[1]}`);
+    process.stderr.write(`fake river-pilot: unsupported call ${args[1]}\n`);
+    process.exit(64);
   }
 } else if (args[0] === "approve") {
   flags(2, ["--approval"], ["--deny", "--json"]);
-  done({ state: "waiting", outcome: "answered" });
+  const id = option("--approval")!;
+  raw({ request: "approve", threadId: args[1], approvalId: id, deny: args.includes("--deny") });
+  resolveItem(args[1]!, "approval", id);
+  finish({ done: "Allowed" });
 } else if (args[0] === "answer") {
   flags(2, ["--question", "--choose"]);
-  done({ state: "waiting", outcome: "answered" });
+  const id = option("--question")!;
+  const choice = option("--choose");
+  raw({ request: "answer", threadId: args[1], questionId: id, choose: choice });
+  resolveItem(args[1]!, "question", id, choice);
+  finish({ done: `Answered ${args[1]}` });
 } else if (args[0] === "thread" && args[1] === "send") {
-  if (args.length < 4 || args[3] !== "-") fail("thread send requires prompt text `-` on stdin");
-  flags(4, ["--timeout"], ["--wait", "--json"]);
-  await status("send");
+  if (args.length < 4 || args[3] !== "-") {
+    process.stderr.write("fake river-pilot: thread send requires prompt text `-` on stdin\n");
+    process.exit(64);
+  }
+  flags(4, ["--timeout", "--key"], ["--wait", "--json", "--no-attach"]);
+  const current = request(args[2]!, option("--key"));
+  const created = current.created;
+  let item = current.item;
+  let fixture: Step | undefined;
+  if (created) {
+    fixture = step("send")!;
+    advance("send");
+    if (fixture.readStdin !== false) await readPrompt();
+    if (fixture.delayMs) await sleep(fixture.delayMs);
+    item = remember(scriptItem(fixture, args[2]!, item.requestId));
+    item.key = option("--key");
+  }
+  if (!args.includes("--wait") && created)
+    item = {
+      ...item,
+      state: "queued",
+      outcome: "queued",
+      queue: structuredClone(at(args[2]!).queue.at(-1)),
+    };
+  raw({
+    request: "thread",
+    operation: "send",
+    threadId: args[2],
+    requestId: item.requestId,
+    key: option("--key"),
+    sent: created,
+    status: item,
+    stdin: true,
+  });
+  if (created) emitStatus({ ...item, sent: true }, fixture);
+  else emitStatus(item);
 } else if (args[0] === "thread" && args[1] === "wait") {
-  if (!args[2] || !args[3]) fail("thread wait requires a thread and request id");
+  if (!args[2] || !args[3]) {
+    process.stderr.write("fake river-pilot: thread wait requires a thread and request id\n");
+    process.exit(64);
+  }
   flags(4, ["--timeout"]);
-  await status("wait");
+  const fixture = step("wait");
+  advance("wait");
+  if (fixture?.delayMs) await sleep(fixture.delayMs);
+  const e = at(args[2]!);
+  const previous = e.requests[args[3]!];
+  if (!previous) {
+    process.stderr.write(`fake river-pilot: no request ${args[3]} on ${e.id}\n`);
+    process.exit(64);
+  }
+  const visible = fixture
+    ? scriptItem(fixture, e.id, args[3]!)
+    : normalizeStatus(structuredClone(previous), e.id, args[3]!);
+  const stored = structuredClone(visible);
+  for (const kind of ["question", "approval"] as const) {
+    // request_status exposes only pending items. Keep an answered/dismissed
+    // transcript Item in the store even though this wait's visible value is null.
+    if (stored[kind] === null && previous[kind]?.state === "resolved") {
+      stored[kind] = structuredClone(previous[kind]);
+    }
+  }
+  const item = remember(stored);
+  raw({
+    request: "thread",
+    operation: "wait",
+    threadId: e.id,
+    requestId: args[3],
+    status: visible,
+  });
+  // A finite inspection must return, including while work remains active.
+  emitStatus({ ...visible, requestId: item.requestId, threadId: item.threadId }, fixture);
+} else if (args[0] === "thread" && args[1] === "show") {
+  flags(3, []);
+  const root = at(args[2]!);
+  raw({ request: "thread", operation: "show", threadId: args[2], rootId: root.id });
+  finish(show(args[2]!));
 } else if (args[0] === "thread" && args[1] === "stop") {
   flags(3, []);
+  const stopped = at(args[2]!);
+  raw({ request: "thread", operation: "stop-start", threadId: args[2] });
   if (scenario.stopDelayMs) await sleep(scenario.stopDelayMs);
+  if (stopped.placement === "retired") {
+    process.stderr.write(
+      `fake river-pilot: thread ${args[2]} is already retired; stop has no live turn\n`,
+    );
+    process.exit(64);
+  }
+  const e = at(args[2]!);
+  const queued = e.queue.some((q) => q.id && e.requests[q.id]?.state === "queued");
+  if (e.hold === "request" && !e.activeTurn) {
+    raw({ request: "thread", operation: "stop-refused-hold", threadId: args[2] });
+    process.stderr.write(
+      "fake river-pilot: finish or dismiss the held question/approval before stop\n",
+    );
+    process.exit(64);
+  }
+  if (!e.activeTurn && !queued && e._status !== "running") {
+    raw({ request: "thread", operation: "stop-refused-idle", threadId: args[2] });
+    process.stderr.write("fake river-pilot: no request is active; stop refused\n");
+    process.exit(64);
+  }
+  change((s) => {
+    const t = at(args[2]!, s);
+    t.activeTurn = false;
+    t._status = "idle";
+    t.hold = "";
+    for (const item of Object.values(t.requests)) {
+      if (isPending(item.approval)) {
+        item.approval.state = "resolved";
+        item.approval.request.skipReason = "The turn was stopped";
+      }
+      if (item.state === "active") {
+        item.state = "completed";
+        item.outcome = "cancelled";
+        item.failure = { kind: "cancelled", message: "The human stopped this work" };
+      }
+    }
+  });
   appendFileSync(`${log}.stops`, `${args[2]}\n`);
-  done({ threadId: args[2], state: "stopped", outcome: "stopped" });
+  raw({ request: "thread", operation: "stop", threadId: args[2], completed: true });
+  if (scenario.stopCode) {
+    process.stderr.write(scenario.stopStderr ?? "stop failed");
+    process.exitCode = scenario.stopCode;
+  } else finish({ done: "Stopped" });
+} else if (args[0] === "delete_queued") {
+  flags(2, ["--ids", "--id"], ["--all", "--json"]);
+  const ids = new Set<string>();
+  for (const a of args.slice(2)) {
+    if (a === "--all") continue;
+    if (a.startsWith("--ids=")) for (const id of a.slice(6).split(",")) if (id) ids.add(id);
+    if (a.startsWith("--id=")) ids.add(a.slice(5));
+  }
+  const result = change((s) => {
+    const e = at(args[1]!, s);
+    const removed: string[] = [];
+    e.queue = e.queue.filter((q) => {
+      const match = args.includes("--all") || ids.has(q.id) || ids.has(q.key);
+      if (!match) return true;
+      removed.push(q.id);
+      return false;
+    });
+    return { threadId: e.id, removed, remaining: e.queue.length };
+  });
+  raw({ request: "delete_queued", ...result });
+  finish(result);
+} else if (args[0] === "thread" && args[1] === "move") {
+  if (args.length < 4) {
+    process.stderr.write("fake river-pilot: thread move requires an id and placement\n");
+    process.exit(64);
+  }
+  flags(4, []);
+  const id = args[2]!;
+  const placement = args[3]!;
+  const e = at(id);
+  if (scenario.moveDelayMs) await sleep(scenario.moveDelayMs);
+  raw({
+    request: "thread",
+    operation: "move",
+    targetId: id,
+    placement,
+  });
+  if (
+    placement !== "retired" ||
+    e.placement !== "active" ||
+    e.activeTurn ||
+    e.queue.length ||
+    Object.values(e.requests).some(
+      (r) => !["completed", "failed", "stopped", "cancelled"].includes(r.state),
+    ) ||
+    Object.values(e.requests).some((r) => isPending(r.question) || isPending(r.approval)) ||
+    fullState(id).unresolvedWork !== false ||
+    fullState(id).outgoingRequests.length !== 0
+  ) {
+    process.stderr.write(`fake river-pilot: unsafe or unsupported move ${placement}\n`);
+    process.exit(64);
+  }
+  const failed = change((s) => {
+    s.moves = (s.moves ?? 0) + 1;
+    return s.moves <= (scenario.moveFailures ?? 0);
+  });
+  if (failed || scenario.moveCode) {
+    process.stderr.write(scenario.moveStderr ?? "move failed");
+    process.exitCode = scenario.moveCode ?? 64;
+  } else {
+    change((s) => void (at(id, s).placement = "retired"));
+    finish({ id, placement: "retired" });
+  }
 } else {
-  fail(`unsupported command ${JSON.stringify(args)}`);
+  process.stderr.write(`fake river-pilot: unsupported command ${JSON.stringify(args)}\n`);
+  process.exit(64);
 }

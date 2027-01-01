@@ -249,13 +249,43 @@ consuming the prompt, the adapter reports a failed turn with the CLI's exit
 diagnostics; even a success status cannot hide a partial write. Cancellation
 still takes precedence and awaits the remote stop. Model and effort settings stay on
 workflow creation and `act set_model`; neither is a `send` or `wait` option.
-The adapter keeps the returned request id and resumes `thread wait` after a
-CLI timeout, rather than sending the prompt again. Each CLI wait lasts six
-hours by default; cancellation terminates the waiting CLI **and** calls
-`thread stop` on the remote thread. It waits for that shared stop operation
-before returning `cancelled` or permitting a follow-up prompt. A disconnecting
-ACP client stops its remote turns too. Approvals become ACP
-permission prompts. Allow and `allow_always` both issue a
+The adapter keeps the returned request id and resumes the keyed `thread wait`
+after a CLI timeout, rather than sending the prompt again. Each CLI wait lasts
+six hours by default, but the adapter bounds individual inspections and backs
+off between them while the remote request continues. Only an item with the
+expected thread and native request metadata is actionable. The item's own
+`threadId` identifies its holder, even when several holders have the same item
+id. An item belonging to another turn while ours is queued is handed off, not
+answered. Malformed approvals, inferred approvals, batches, forms, multiple
+selections, duplicate choices, and free-text or changed questions are never
+partially answered; their full visible context and native thread link are
+handed off.
+
+Cancellation terminates owned waiting CLI processes and deletes only our keyed
+queue entry before checking that exact request. Only an exact request proven
+active permits `thread stop`; a `DeleteQueued` refusal while it is sending is
+inspected rather than treated as either completion or authority to stop another
+turn. The adapter repeats that request-scoped delete/inspect sequence within a
+short deadline. It waits for this cleanup before returning `cancelled` or
+permitting a follow-up. If cleanup cannot prove our request stopped or retired,
+the session remains fenced against new prompts until a later `session/cancel`
+retries it; no prompt is silently resent.
+
+`session/close` and adapter shutdown do not admit new work. They interrupt
+local waiters, reap owned CLI children, and retire only a thread whose fresh
+sidebar and full-state evidence both permit it. Pending local operations,
+active or queued work, pending questions/approvals, unfamiliar status,
+unresolved children, incoming/outgoing work, and other graph obligations leave
+the thread visible and the close failure actionable. Close never deletes a
+thread or answers/dismisses another turn's or delegated child's item. It may
+dismiss only an unresolved question it observed for this session's own root
+request; an answered item is verified again rather than blindly dismissed. A
+native retirement refusal or timeout leaves the session retained for a later,
+idempotent close attempt. Already-retired threads are safe to close. Stdin
+closure and `SIGTERM` use this same bounded global cleanup, including rollback
+of a create whose result was interrupted. A late CLI result cannot answer a
+permission or publish a completion after shutdown has fenced the turn.
+Approvals become ACP permission prompts. Allow and `allow_always` both issue a
 one-shot `approve`: there is no claim of a persistent River Pilot grant. Deny
 runs `approve --deny`. A single-selection question is sent as those exact
 River Pilot option texts, preserving leading/trailing whitespace. Free-text
@@ -277,6 +307,7 @@ The CLI executable and arguments are configurable without a shell:
 | `HERDR_SWARM_RIVER_PILOT_TITLE`                                   | New thread title (default `herdr-swarm ACP session`)                    |
 | `HERDR_SWARM_RIVER_PILOT_WAIT_SECS`                               | Timeout for each send/wait invocation (default `21600`)                 |
 | `HERDR_SWARM_RIVER_PILOT_COMMAND_TIMEOUT_MS`                      | Timeout for other CLI calls (default `60000`)                           |
+| `HERDR_SWARM_RIVER_PILOT_RETIRE_TIMEOUT_MS`                       | Cleanup/retirement deadline per close or shutdown (default `850`)       |
 
 An `agents.json` entry can override `command`, `args`, or these `env` values,
 including for a machine-local launcher. The installed bundle avoids a second
@@ -292,7 +323,11 @@ River Pilot's own tools for work it can do locally, or coordinate it from
 another swarm member. CLI exit 1 is reported as a failed ACP turn even when a
 cancel initiated elsewhere caused it. The CLI's request id is required after
 a timeout/handoff; without it the adapter reports the uncertain state rather
-than risking a duplicate prompt. River Pilot threads are not deleted.
+than risking a duplicate prompt. Native mutations can race human work; an
+unverifiable result fails closed and leaves the native link for inspection.
+Close is not a force-stop: a running or unsafe-to-retire thread remains visible
+for native cleanup after the bounded attempt. River Pilot threads are not
+deleted.
 
 Hermes Agent (`hermes`, 0.19 or later, from Nous Research) speaks ACP
 itself: the registry runs `hermes acp`. Its installer puts `hermes` in

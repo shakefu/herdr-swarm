@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -29,6 +29,7 @@ import {
   RiverPilotAcp,
   RIVER_PILOT_ARGS_JSON,
   riverPilotCommand,
+  riverPilotRequestId,
 } from "../src/river-pilot-acp.ts";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
@@ -53,6 +54,55 @@ type Scenario = {
   setConfig?: Step[];
   launcherPrefix?: boolean;
   stopDelayMs?: number;
+  createDelayMs?: number;
+  setConfigDelayMs?: number;
+  stopCode?: number;
+  stopStderr?: string;
+  deleteSending?: number;
+  moveCode?: number;
+  moveStderr?: string;
+  moveFailures?: number;
+  moveDelayMs?: number;
+  dismissCode?: number;
+  dismissStderr?: string;
+  detailsCode?: number;
+  detailsStderr?: string;
+  ignoreSigterm?: boolean;
+  initial?: Record<string, unknown>;
+  store?: TestStore;
+  [key: string]: unknown;
+};
+type TestRequest = {
+  requestId: string;
+  threadId: string;
+  state: string;
+  question?: Record<string, unknown> | null;
+  approval?: Record<string, unknown> | null;
+  [key: string]: unknown;
+};
+type TestEntry = {
+  id: string;
+  root_id: string;
+  workflow_id: string;
+  _status: string;
+  activeTurn: boolean;
+  placement: string;
+  hold: string;
+  queue: Record<string, unknown>[];
+  requests: Record<string, TestRequest>;
+  messages: Record<string, unknown>[];
+  model?: string;
+  effort?: string;
+  [key: string]: unknown;
+};
+type TestStore = {
+  threads: Record<string, TestEntry>;
+  createKeys: Record<string, string>;
+  sends: number;
+  waits: number;
+  nextRequest: number;
+  deleteAttempts?: number;
+  moves?: number;
 };
 
 const fixture = (code: number, status: Record<string, unknown>): Step => ({ code, status });
@@ -64,30 +114,38 @@ const undeliverablePrompt = () => "x".repeat(4 * 1024 * 1024);
 
 function approval(id: string): Step {
   return fixture(2, {
-    state: "blocked",
-    outcome: "needs_human",
+    state: "active",
+    outcome: "pending",
     approval: {
       id,
       kind: "approval",
-      title: `Allow tool ${id}?`,
-      context: "The tool needs approval",
+      text: `Allow tool ${id}?`,
     },
   });
 }
 function question(id: string, options: unknown, multiple = false): Step {
   return fixture(2, {
     questionId: id,
-    state: "blocked",
-    outcome: "needs_human",
+    state: "active",
+    outcome: "pending",
     question: {
       id,
       question: "Which approach should I use?",
       options,
       multiple,
-      recommendation: ["Green"],
+      recommendation: "Green",
       context: "Question context",
     },
   });
+}
+function heldBy(step: Step, kind: "question" | "approval", holder: string): Step {
+  const result = structuredClone(step);
+  const item = result.status?.[kind];
+  if (typeof item !== "object" || item === null || Array.isArray(item)) {
+    throw new Error(`fixture ${kind} is not an object`);
+  }
+  (item as Record<string, unknown>).threadId = holder;
+  return result;
 }
 
 let dir: string;
@@ -115,6 +173,8 @@ class Harness {
   permissions: RequestPermissionRequest[] = [];
   stderr = "";
   picker: (request: RequestPermissionRequest) => string | undefined = () => undefined;
+  holdPermissions = false;
+  private permissionReplies: ((optionId?: string) => void)[] = [];
   exited: Promise<number | null>;
 
   constructor(scenario: Scenario, env: NodeJS.ProcessEnv = {}) {
@@ -143,6 +203,15 @@ class Harness {
       })
       .onRequest(methods.client.session.requestPermission, ({ params }) => {
         this.permissions.push(params);
+        if (this.holdPermissions) {
+          return new Promise((resolve) => {
+            this.permissionReplies.push((optionId) =>
+              resolve({
+                outcome: optionId ? { outcome: "selected", optionId } : { outcome: "cancelled" },
+              }),
+            );
+          });
+        }
         const optionId = this.picker(params);
         return { outcome: optionId ? { outcome: "selected", optionId } : { outcome: "cancelled" } };
       });
@@ -186,6 +255,16 @@ class Harness {
     });
   }
 
+  replyToPermission(optionId: string): void {
+    const reply = this.permissionReplies.shift();
+    expect(reply, "a held ACP permission reply").toBeDefined();
+    reply!(optionId);
+  }
+
+  async closeSession(sessionId: string): Promise<void> {
+    await this.connection.agent.request(methods.agent.session.close, { sessionId });
+  }
+
   setConfig(
     sessionId: string,
     configId: string,
@@ -198,13 +277,17 @@ class Harness {
     });
   }
 
+  signal(signal: NodeJS.Signals): void {
+    this.child.kill(signal);
+  }
+
   async close(): Promise<void> {
     this.connection.close();
     this.child.stdin.end();
     const result = await Promise.race([
       this.exited,
       new Promise<null>((resolve) => {
-        const timer = setTimeout(() => resolve(null), 500);
+        const timer = setTimeout(() => resolve(null), 2000);
         timer.unref();
       }),
     ]);
@@ -263,11 +346,74 @@ function stopCompletions(): string[] {
   if (!existsSync(file)) return [];
   return readFileSync(file, "utf8").trim().split("\n").filter(Boolean);
 }
+function testEntry(id: string): TestEntry {
+  return {
+    id,
+    root_id: id,
+    workflow_id: `workflow-${id}`,
+    _status: "idle",
+    activeTurn: false,
+    placement: "active",
+    hold: "",
+    queue: [],
+    requests: {},
+    messages: [],
+    model: "river/test/model-1",
+    effort: "medium",
+  };
+}
+function savedStore(): TestStore {
+  return JSON.parse(readFileSync(`${scenarioFile}.store`, "utf8")) as TestStore;
+}
+function editStore(edit: (store: TestStore) => void): void {
+  const store = savedStore();
+  edit(store);
+  writeFileSync(`${scenarioFile}.store`, JSON.stringify(store));
+}
 async function until(check: () => boolean, message: string): Promise<void> {
   await expect.poll(check, { timeout: 2000, interval: 10, message }).toBe(true);
 }
 function selected(id: string): (request: RequestPermissionRequest) => string | undefined {
   return () => id;
+}
+function directAdapter(scenario: Scenario = {}): RiverPilotAcp {
+  writeFileSync(scenarioFile, JSON.stringify(scenario));
+  return new RiverPilotAcp({
+    HOME: dir,
+    HERDR_RIVER_CONFIG: path.join(dir, "no-daemon"),
+    HERDR_SWARM_RIVER_PILOT: process.execPath,
+    [RIVER_PILOT_ARGS_JSON]: JSON.stringify([FAKE, "daemon", "cli"]),
+    FAKE_RIVER_PILOT_LOG: logs,
+    FAKE_RIVER_PILOT_SCENARIO: scenarioFile,
+    HERDR_SWARM_RIVER_PILOT_WAIT_SECS: "1",
+    HERDR_SWARM_RIVER_PILOT_COMMAND_TIMEOUT_MS: "2000",
+  });
+}
+function nativeQuestion(
+  requestId: string,
+  threadId: string,
+  state: string,
+  question: string,
+): TestRequest {
+  const id = "native-item";
+  return {
+    requestId,
+    threadId,
+    state: "active",
+    outcome: "pending",
+    question: {
+      id,
+      threadId,
+      kind: "question",
+      state,
+      request: {
+        id,
+        question: true,
+        dismissed: false,
+        questions: [{ id: "inner", question, options: ["Green", "Blue"] }],
+      },
+    },
+  };
 }
 function option(option: RequestPermissionRequest, id: string): PermissionOption {
   return option.options.find((o) => o.optionId === id)!;
@@ -350,6 +496,21 @@ describe("river-pilot-acp", () => {
     });
   });
 
+  it("uses a deterministic executable fallback without consulting the host", () => {
+    const executable = path.join(dir, "river-pilot");
+    writeFileSync(executable, "#!/bin/sh\nexit 0\n");
+    chmodSync(executable, 0o755);
+    expect(riverPilotCommand({ HOME: path.join(dir, "missing-home"), PATH: "" }, [dir])).toEqual({
+      bin: executable,
+      args: [],
+    });
+    expect(
+      riverPilotCommand({ HOME: dir, PATH: "", HERDR_SWARM_RIVER_PILOT: "explicit-bare-name" }, [
+        dir,
+      ]).bin,
+    ).toBe("explicit-bare-name");
+  });
+
   it("uses the stock CLI and generous wait defaults", () => {
     const adapter = new RiverPilotAcp({});
     expect(adapter.cli.base).toEqual({ bin: "river-pilot", args: [] });
@@ -361,9 +522,14 @@ describe("river-pilot-acp", () => {
     expect(() => riverPilotCommand({ [RIVER_PILOT_ARGS_JSON]: "[42]" })).toThrow(
       /JSON array of strings/,
     );
-    expect(() => new RiverPilotAcp({ HERDR_SWARM_RIVER_PILOT_WAIT_SECS: "-1" })).toThrow(
-      /non-negative/,
-    );
+    for (const value of ["0", "-1", "NaN", "Infinity"]) {
+      expect(() => new RiverPilotAcp({ HERDR_SWARM_RIVER_PILOT_WAIT_SECS: value })).toThrow(
+        /positive number/,
+      );
+      expect(
+        () => new RiverPilotAcp({ HERDR_SWARM_RIVER_PILOT_COMMAND_TIMEOUT_MS: value }),
+      ).toThrow(/positive number/);
+    }
   });
 
   it("advertises only implemented capabilities and creates an idle thread in cwd", async () => {
@@ -451,7 +617,7 @@ describe("river-pilot-acp", () => {
 
   it("joins text blocks, returns the reply as one update, and resumes a timed-out request", async () => {
     const c = await open({
-      sends: [fixture(3, { state: "running", outcome: "pending" }), done("part two")],
+      sends: [fixture(3, { state: "active", outcome: "pending" }), done("part two")],
       waits: [done("part one")],
     });
     const { sessionId } = await c.session();
@@ -462,7 +628,16 @@ describe("river-pilot-acp", () => {
       ]),
     ).toEqual({ stopReason: "end_turn" });
     const send = calls().find((c) => c[0] === "thread" && c[1] === "send")!;
-    expect(send).toEqual(["thread", "send", sessionId, "-", "--wait", "--json", "--timeout", "1"]);
+    expect(send.slice(0, 7)).toEqual([
+      "thread",
+      "send",
+      sessionId,
+      "-",
+      "--wait",
+      "--json",
+      "--key",
+    ]);
+    expect(send.slice(8)).toEqual(["--timeout", "1"]);
     expect(stdinPrompts()).toEqual(["hello\nworld"]);
     expect(calls().flat()).not.toContain("hello\nworld");
     expect(calls().filter((c) => c[0] === "thread" && c[1] === "send")).toHaveLength(1);
@@ -470,7 +645,7 @@ describe("river-pilot-acp", () => {
       calls()
         .find((c) => c[0] === "thread" && c[1] === "wait")
         ?.slice(1, 4),
-    ).toEqual(["wait", sessionId, "rp-request-1"]);
+    ).toEqual(["wait", sessionId, riverPilotRequestId(sessionId, send[7]!)]);
     expect(c.texts()).toBe("part one");
     expect(await c.prompt(sessionId, [{ type: "text", text: "next" }])).toEqual({
       stopReason: "end_turn",
@@ -551,6 +726,7 @@ describe("river-pilot-acp", () => {
         { ...done(), readStdin: false, delayMs: 5000 },
         done("Follow-up after broken-pipe cancellation"),
       ],
+      waits: [fixture(3, { state: "active", outcome: "pending" })],
       stopDelayMs: 100,
     });
     const { sessionId } = await c.session();
@@ -589,7 +765,7 @@ describe("river-pilot-acp", () => {
       [sessionId, "river-pilot-approval-a2", "allow_once", "reject_once"],
       [sessionId, "river-pilot-approval-a3", "allow_once", "reject_once"],
     ]);
-    expect(c.permissions[0]?.toolCall.title).toContain("Allow tool a1?\n\nThe tool needs approval");
+    expect(c.permissions[0]?.toolCall.title).toContain("Allow tool a1?");
     expect(option(c.permissions[0]!, "allow_always").name).toContain("no persistent daemon grant");
     const commands = calls().filter((c) => c[0] === "approve");
     expect(commands).toEqual([
@@ -612,7 +788,7 @@ describe("river-pilot-acp", () => {
     expect(c.permissions[0]?.toolCall.toolCallId).toBe("river-pilot-question-q1");
     expect(c.permissions[0]?.toolCall.title).toContain("Recommendation: Green");
     expect(calls().filter((c) => c[0] === "answer")).toEqual([
-      ["answer", sessionId, "--question", "q1", "--choose", " Blue with spaces ", "--json"],
+      ["answer", sessionId, "--question", "q1", "--choose= Blue with spaces ", "--json"],
     ]);
     expect(c.permissions[0]?.options.map((o) => [o.name, o.kind])).toEqual([
       ["Green", "reject_once"],
@@ -670,7 +846,7 @@ describe("river-pilot-acp", () => {
 
   it("hands off a paused queue without inventing a question or approval", async () => {
     const c = await open({
-      sends: [fixture(2, { state: "paused", outcome: "needs_human", question: null })],
+      sends: [fixture(2, { state: "queued", thread: { queuePaused: true } })],
       waits: [done("Queue resumed")],
     });
     const { sessionId } = await c.session();
@@ -681,7 +857,11 @@ describe("river-pilot-acp", () => {
   });
 
   it("stops the remote turn when a permission request is cancelled", async () => {
-    const c = await open({ sends: [approval("a1")], stopDelayMs: 100 });
+    const c = await open({
+      sends: [approval("a1")],
+      waits: [fixture(3, { state: "active", outcome: "pending" })],
+      stopDelayMs: 100,
+    });
     const { sessionId } = await c.session();
     expect(await c.prompt(sessionId)).toEqual({ stopReason: "cancelled" });
     expect(calls().filter((c) => c[0] === "thread" && c[1] === "stop")).toEqual([
@@ -694,14 +874,12 @@ describe("river-pilot-acp", () => {
   it("session/cancel kills the waiting CLI, awaits stop, and admits a follow-up", async () => {
     const c = await open({
       sends: [{ ...done(), delayMs: 5000 }, done("Follow-up completed")],
+      waits: [fixture(3, { state: "active", outcome: "pending" })],
       stopDelayMs: 150,
     });
     const { sessionId } = await c.session();
     const prompt = c.prompt(sessionId);
-    await until(
-      () => calls().some((c) => c[0] === "thread" && c[1] === "send"),
-      "the fake send starts",
-    );
+    await until(() => stdinPrompts().length === 1, "the fake consumes the first prompt");
     c.connection.agent.notify(methods.agent.session.cancel, { sessionId });
     await until(
       () => calls().some((c) => c[0] === "thread" && c[1] === "stop"),
@@ -723,9 +901,14 @@ describe("river-pilot-acp", () => {
   });
 
   it("stops its threads when the ACP client disconnects without cancel", async () => {
-    const c = await open({ sends: [{ ...done(), delayMs: 5000 }] });
+    const c = await open({
+      sends: [{ ...done(), delayMs: 5000 }],
+      waits: [fixture(3, { state: "active", outcome: "pending" })],
+    });
     const { sessionId } = await c.session();
     const prompt = expect(c.prompt(sessionId)).rejects.toThrow(/closed/i);
+    // Attach the rejection expectation immediately; cleanup continues in parallel.
+    void prompt.catch(() => undefined);
     await until(
       () => calls().some((c) => c[0] === "thread" && c[1] === "send"),
       "the fake send starts",
@@ -739,6 +922,343 @@ describe("river-pilot-acp", () => {
       ["thread", "stop", sessionId, "--json"],
     ]);
     await prompt;
+  });
+
+  it("routes exact colliding item ids to their native holder without touching the root's item", async () => {
+    const child = "delegated-child";
+    const c = await open({
+      sends: [
+        heldBy(approval("shared-item"), "approval", child),
+        heldBy(question("child-question", ["Child answer", "Other"]), "question", child),
+      ],
+      waits: [done("Approval complete"), done("Question complete")],
+    });
+    const { sessionId } = await c.session();
+    editStore((store) => {
+      store.threads[child] = testEntry(child);
+      store.threads[sessionId]!.requests["root-competitor"] = {
+        requestId: "root-competitor",
+        threadId: sessionId,
+        state: "active",
+        outcome: "pending",
+        approval: {
+          id: "shared-item",
+          threadId: sessionId,
+          kind: "approval",
+          state: "pending",
+          text: "The root's distinct approval",
+          request: { id: "shared-item", question: false },
+        },
+      };
+    });
+    c.picker = (request) =>
+      request.toolCall.toolCallId.startsWith("river-pilot-approval") ? "allow_once" : "option-0";
+    expect(await c.prompt(sessionId)).toEqual({ stopReason: "end_turn" });
+    expect(await c.prompt(sessionId)).toEqual({ stopReason: "end_turn" });
+    expect(calls().filter((call) => call[0] === "approve")).toEqual([
+      ["approve", child, "--approval", "shared-item", "--json"],
+    ]);
+    expect(calls().filter((call) => call[0] === "answer")).toEqual([
+      ["answer", child, "--question", "child-question", "--choose=Child answer", "--json"],
+    ]);
+    expect(savedStore().threads[sessionId]?.requests["root-competitor"]?.approval?.state).toBe(
+      "pending",
+    );
+    expect(c.permissions.map((request) => request.toolCall.title)).toEqual([
+      expect.stringContaining("Allow tool shared-item?"),
+      expect.stringContaining("Which approach should I use?"),
+    ]);
+  });
+
+  it("hands off a graph-wide question while our request is queued without owning or answering it", async () => {
+    const child = "other-active-child";
+    const c = await open({
+      sends: [
+        heldBy(
+          fixture(2, {
+            ...question("foreign-question", ["Yes", "No"]).status,
+            state: "queued",
+            outcome: "queued",
+          }),
+          "question",
+          child,
+        ),
+      ],
+      waits: [done("The other turn finished and ours ran")],
+    });
+    const { sessionId } = await c.session();
+    expect(await c.prompt(sessionId)).toEqual({ stopReason: "end_turn" });
+    expect(c.permissions).toEqual([]);
+    expect(c.texts()).toContain("Our request is still queued behind other work");
+    expect(c.texts()).toContain(`river-pilot://thread/${child}?question=foreign-question`);
+    expect(calls().filter((call) => call[0] === "answer" || call[0] === "approve")).toEqual([]);
+    await c.closeSession(sessionId);
+    expect(
+      calls().filter((call) => call[0] === "workflow" && call[1] === "dismiss_question"),
+    ).toEqual([]);
+  });
+
+  it("preserves a complete native form in the handoff instead of answering its first question", async () => {
+    const c = await open({
+      sends: [
+        fixture(2, {
+          state: "active",
+          question: {
+            id: "form-item",
+            kind: "question",
+            state: "pending",
+            text: "Two deployment decisions",
+            request: {
+              id: "form-item",
+              question: true,
+              form: { title: "Deployment plan", note: "Provide both decisions before deploy" },
+              questions: [
+                {
+                  id: "inner-environment",
+                  header: "Environment",
+                  question: "Which environment?",
+                  options: ["Staging", "Production"],
+                  blockedOn: "Choose the deployment target",
+                  context: "Production requires a second review",
+                  recommendation: "Staging",
+                },
+                {
+                  id: "inner-confirmation",
+                  question: "Should migrations run?",
+                  options: ["Run migrations", "Skip migrations"],
+                },
+              ],
+            },
+          },
+        }),
+      ],
+      waits: [done("The human completed the form")],
+    });
+    const { sessionId } = await c.session();
+    expect(await c.prompt(sessionId)).toEqual({ stopReason: "end_turn" });
+    expect(c.permissions).toEqual([]);
+    for (const text of [
+      "Two deployment decisions",
+      "Form: Deployment plan",
+      "Provide both decisions before deploy",
+      "Which environment?",
+      "Answer needed: Choose the deployment target",
+      "Production requires a second review",
+      "Should migrations run?",
+      "Skip migrations",
+    ]) {
+      expect(c.texts()).toContain(text);
+    }
+    expect(calls().filter((call) => call[0] === "answer")).toEqual([]);
+  });
+
+  it.each([
+    { name: "duplicate options", options: ["Same", "Same"], parts: undefined },
+    {
+      name: "unsupported nested parts",
+      options: ["Safe-looking choice"],
+      parts: [{ hidden: "required context" }],
+    },
+  ])("hands off a one-question form with $name", async ({ options, parts }) => {
+    const c = await open({
+      sends: [
+        fixture(2, {
+          state: "active",
+          question: {
+            id: "malformed-form",
+            kind: "question",
+            state: "pending",
+            request: {
+              id: "malformed-form",
+              question: true,
+              form: { title: "Complete request" },
+              ...(parts ? { parts } : {}),
+              questions: [{ id: "inner", question: "Do not partially answer this", options }],
+            },
+          },
+        }),
+      ],
+      waits: [done("Resolved natively")],
+    });
+    const { sessionId } = await c.session();
+    expect(await c.prompt(sessionId)).toEqual({ stopReason: "end_turn" });
+    expect(c.permissions).toEqual([]);
+    expect(c.texts()).toContain("Do not partially answer this");
+    expect(calls().filter((call) => call[0] === "answer")).toEqual([]);
+  });
+
+  it.each([
+    { name: "missing approval text", item: { text: null } },
+    {
+      name: "an inferred approval",
+      request: { id: "unsafe-approval", question: false, inferred: true },
+    },
+  ])("refuses to mutate $name", async ({ item, request }) => {
+    const c = await open({
+      sends: [
+        fixture(2, {
+          state: "active",
+          approval: {
+            id: "unsafe-approval",
+            kind: "approval",
+            state: "pending",
+            text: "Native approval text",
+            ...(request ? { request } : {}),
+            ...(item ? { item } : {}),
+          },
+        }),
+      ],
+      waits: [done("Resolved in River Pilot")],
+    });
+    c.picker = selected("allow_once");
+    const { sessionId } = await c.session();
+    expect(await c.prompt(sessionId)).toEqual({ stopReason: "end_turn" });
+    expect(c.permissions).toEqual([]);
+    expect(c.texts()).toContain("not a native server-issued approval");
+    expect(calls().filter((call) => call[0] === "approve")).toEqual([]);
+  });
+
+  it.each([
+    {
+      kind: "approval" as const,
+      step: approval("late-approval"),
+      choice: "allow_once",
+      command: "approve",
+    },
+    {
+      kind: "question" as const,
+      step: question("late-question", ["Late answer", "Other"]),
+      choice: "option-0",
+      command: "answer",
+    },
+  ])(
+    "settles cancellation before a late $kind reply and never mutates it",
+    async ({ step, choice, command }) => {
+      const c = await open({ sends: [step] });
+      c.holdPermissions = true;
+      const { sessionId } = await c.session();
+      const prompt = c.prompt(sessionId);
+      await until(() => c.permissions.length === 1, "the native item reaches ACP");
+      c.connection.agent.notify(methods.agent.session.cancel, { sessionId });
+      expect(await prompt).toEqual({ stopReason: "cancelled" });
+      c.replyToPermission(choice);
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(calls().filter((call) => call[0] === command)).toEqual([]);
+      expect(calls().filter((call) => call[0] === "thread" && call[1] === "stop")).toEqual([
+        ["thread", "stop", sessionId, "--json"],
+      ]);
+    },
+  );
+
+  it("deletes only our queued request, accepts native null, and never stops a foreign active turn", async () => {
+    const c = await open({
+      initial: { activeTurn: true, _status: "running" },
+      sends: [{ ...fixture(2, { state: "queued", outcome: "queued" }), delayMs: 5000 }],
+    });
+    const { sessionId } = await c.session();
+    const prompt = c.prompt(sessionId);
+    await until(() => stdinPrompts().length === 1, "our queued prompt is accepted");
+    c.connection.agent.notify(methods.agent.session.cancel, { sessionId });
+    expect(await prompt).toEqual({ stopReason: "cancelled" });
+    const send = calls().find((call) => call[0] === "thread" && call[1] === "send")!;
+    const requestId = riverPilotRequestId(sessionId, send[7]!);
+    expect(calls().filter((call) => call[0] === "act" && call[1] === "delete_queued")).toEqual([
+      ["act", "delete_queued", `id=${sessionId}`, `request=${requestId}`, "--json"],
+    ]);
+    expect(calls().filter((call) => call[0] === "thread" && call[1] === "stop")).toEqual([]);
+  });
+
+  it("re-reads a Sending request, stops only once it is our active turn, and finishes bounded cleanup", async () => {
+    const c = await open({
+      initial: { activeTurn: true, _status: "running" },
+      sends: [{ ...fixture(2, { state: "queued", outcome: "queued" }), delayMs: 5000 }],
+      deleteSending: 1,
+    });
+    const { sessionId } = await c.session();
+    const prompt = c.prompt(sessionId);
+    await until(() => stdinPrompts().length === 1, "our queued prompt is accepted");
+    c.connection.agent.notify(methods.agent.session.cancel, { sessionId });
+    expect(await prompt).toEqual({ stopReason: "cancelled" });
+    expect(savedStore().deleteAttempts).toBe(2);
+    expect(calls().filter((call) => call[0] === "thread" && call[1] === "stop")).toEqual([
+      ["thread", "stop", sessionId, "--json"],
+    ]);
+    expect(
+      calls().filter((call) => call[0] === "thread" && call[1] === "wait").length,
+    ).toBeGreaterThanOrEqual(2);
+  });
+
+  it("fences follow-ups after uncertain cancellation and allows an exact-keyed retry", async () => {
+    const c = await open({
+      sends: [{ ...done(), delayMs: 5000 }],
+      stopCode: 70,
+      stopStderr: "transient stop transport failure",
+    });
+    const { sessionId } = await c.session();
+    const prompt = c.prompt(sessionId);
+    await until(() => stdinPrompts().length === 1, "the active prompt is accepted");
+    c.connection.agent.notify(methods.agent.session.cancel, { sessionId });
+    expect(await prompt).toEqual({ stopReason: "cancelled" });
+    await expect(c.prompt(sessionId)).rejects.toThrow(
+      /previous River Pilot request.*retry session\/cancel/s,
+    );
+    expect(calls().filter((call) => call[0] === "thread" && call[1] === "send")).toHaveLength(1);
+    expect(c.stderr).toContain("No new prompt will be admitted until cancellation succeeds");
+    writeFileSync(scenarioFile, JSON.stringify({ sends: [{ ...done(), delayMs: 5000 }] }));
+    c.connection.agent.notify(methods.agent.session.cancel, { sessionId });
+    await expect
+      .poll(() => calls().filter((call) => call[0] === "thread" && call[1] === "wait").length, {
+        timeout: 2000,
+      })
+      .toBeGreaterThanOrEqual(2);
+    let followUp: PromptResponse | undefined;
+    await expect
+      .poll(
+        async () => {
+          try {
+            followUp = await c.prompt(sessionId, [{ type: "text", text: "safe follow-up" }]);
+            return true;
+          } catch (error) {
+            // ACP cancellation is a notification, so no reply can acknowledge
+            // the native retry. A prompt offered while it is still in flight must
+            // meet the fence; none of these ACP-level probes may reach thread send.
+            expect((error as Error).message).toMatch(
+              /previous River Pilot request.*retry session\/cancel/s,
+            );
+            return false;
+          }
+        },
+        { timeout: 2000 },
+      )
+      .toBe(true);
+    expect(followUp).toEqual({ stopReason: "end_turn" });
+    expect(calls().filter((call) => call[0] === "thread" && call[1] === "send")).toHaveLength(2);
+  });
+
+  it("stops and rejects an unknown approval option without treating it as deny or allow", async () => {
+    const c = await open({ sends: [approval("unknown-option")] });
+    c.picker = selected("future-allow-option");
+    const { sessionId } = await c.session();
+    await expect(c.prompt(sessionId)).rejects.toThrow(
+      /Unknown ACP permission option: future-allow-option/,
+    );
+    expect(calls().filter((call) => call[0] === "approve")).toEqual([]);
+    expect(calls().filter((call) => call[0] === "thread" && call[1] === "stop")).toEqual([
+      ["thread", "stop", sessionId, "--json"],
+    ]);
+  });
+
+  it("retires an idle thread on session close without stopping or deleting it", async () => {
+    const c = await open();
+    const { sessionId } = await c.session();
+    await c.closeSession(sessionId);
+    await c.closeSession(sessionId);
+    expect(calls().filter((call) => call[0] === "thread" && call[1] === "stop")).toEqual([]);
+    expect(calls().filter((call) => call[0] === "thread" && call[1] === "move")).toEqual([
+      ["thread", "move", sessionId, "retired", "--json"],
+    ]);
+    expect(calls().flat()).not.toContain("deleted");
+    expect(savedStore().threads[sessionId]?.placement).toBe("retired");
   });
 
   it("changes model and effort through act set_model with each model's advertised efforts", async () => {
@@ -798,5 +1318,213 @@ describe("river-pilot-acp", () => {
       code: -32002,
       data: { sessionId: "missing-session" },
     });
+  });
+
+  it("close cannot publish a late prompt reply or leave its request running", async () => {
+    const c = await open({ sends: [{ ...done("Late answer"), delayMs: 5000 }] });
+    const { sessionId } = await c.session();
+    const prompt = c.prompt(sessionId);
+    await until(() => stdinPrompts().length === 1, "the delayed reply is accepted");
+    await c.closeSession(sessionId);
+    expect(await prompt).toEqual({ stopReason: "cancelled" });
+    expect(c.texts()).not.toContain("Late answer");
+    expect(savedStore().threads[sessionId]?.placement).toBe("retired");
+    expect(calls().filter((call) => call[0] === "thread" && call[1] === "stop")).toHaveLength(1);
+  });
+
+  it("interrupts a held permission on close and fences its late mutation", async () => {
+    const c = await open({ sends: [approval("close-race")] });
+    c.holdPermissions = true;
+    const { sessionId } = await c.session();
+    const prompt = c.prompt(sessionId);
+    await until(() => c.permissions.length === 1, "the permission is outstanding");
+    await c.closeSession(sessionId);
+    expect(await prompt).toEqual({ stopReason: "cancelled" });
+    c.replyToPermission("allow_once");
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(calls().filter((call) => call[0] === "approve")).toEqual([]);
+    expect(savedStore().threads[sessionId]?.placement).toBe("retired");
+  });
+
+  it("does not publish a late model configuration after close has started", async () => {
+    const c = await open({ setConfigDelayMs: 5000 });
+    const { sessionId } = await c.session();
+    const changed = c.setConfig(sessionId, "model", "river/test/model-2");
+    await until(
+      () => rawCalls().some((call) => call.action?.action === "set_model"),
+      "configuration reaches the native fake",
+    );
+    await c.closeSession(sessionId);
+    await expect(changed).rejects.toThrow();
+    const modelCalls = rawCalls().filter((call) => call.action?.action === "set_model").length;
+    await expect(c.setConfig(sessionId, "effort", "low")).rejects.toThrow();
+    expect(rawCalls().filter((call) => call.action?.action === "set_model")).toHaveLength(
+      modelCalls,
+    );
+    expect(savedStore().threads[sessionId]?.placement).toBe("retired");
+  });
+
+  it("rolls back the actual returned thread when create response validation fails", async () => {
+    const c = await open({ create: { effort: "" } });
+    const pending = c.session();
+    await expect(pending).rejects.toThrow(/did not include id, model, and effort/);
+    const created = rawCalls().find((call) => call.operation === "create")!;
+    expect(savedStore().threads[created.threadId!]?.placement).toBe("retired");
+    expect(calls().filter((call) => call[0] === "thread" && call[1] === "send")).toEqual([]);
+  });
+
+  it("reaps delayed create and rolls back its registered thread on disconnect", async () => {
+    const c = await open({ createDelayMs: 5000 });
+    const pending = c.session();
+    await until(() => rawCalls().some((call) => call.operation === "create"), "create starts");
+    c.child.stdin.end();
+    await expect(pending).rejects.toThrow();
+    expect(await c.exited).toBe(0);
+    const created = rawCalls().find((call) => call.operation === "create")!;
+    expect(savedStore().threads[created.threadId!]?.placement).toBe("retired");
+  });
+
+  it("uses bounded retirement and exits with the signal status on SIGTERM", async () => {
+    const c = await open();
+    const { sessionId } = await c.session();
+    c.signal("SIGTERM");
+    expect(await c.exited).toBe(143);
+    expect(savedStore().threads[sessionId]?.placement).toBe("retired");
+    expect(calls().filter((call) => call[0] === "thread" && call[1] === "stop")).toEqual([]);
+  });
+
+  it("retains a failed close and retries it without deleting the thread", async () => {
+    const c = await open({ moveFailures: 1, moveStderr: "temporary native move refusal" });
+    const { sessionId } = await c.session();
+    await expect(c.closeSession(sessionId)).rejects.toThrow(/temporary native move refusal/);
+    expect(savedStore().threads[sessionId]?.placement).toBe("active");
+    await c.closeSession(sessionId);
+    expect(savedStore().threads[sessionId]?.placement).toBe("retired");
+    expect(calls().filter((call) => call[0] === "thread" && call[1] === "move")).toHaveLength(2);
+    expect(calls().flat()).not.toContain("deleted");
+  });
+
+  it("keeps foreign queued work visible on close, including a paused queue", async () => {
+    const c = await open({
+      initial: {
+        queuePaused: true,
+        queue: [{ id: "foreign-turn" }],
+        requests: {
+          "foreign-turn": {
+            requestId: "foreign-turn",
+            threadId: "create",
+            state: "queued",
+            outcome: "queued",
+          },
+        },
+      },
+    });
+    const { sessionId } = await c.session();
+    editStore((store) => {
+      store.threads[sessionId]!.requests["foreign-turn"]!.threadId = sessionId;
+    });
+    await expect(c.closeSession(sessionId)).rejects.toThrow(/queued/);
+    expect(savedStore().threads[sessionId]?.placement).toBe("active");
+    expect(savedStore().threads[sessionId]?.queue).toHaveLength(1);
+    expect(calls().filter((call) => call[0] === "thread" && call[1] === "stop")).toEqual([]);
+    expect(calls().filter((call) => call[0] === "act" || call[0] === "delete_queued")).toEqual([]);
+  });
+
+  it.each([
+    {
+      name: "unresolved child",
+      state: {
+        unresolvedWork: true,
+        children: [{ threadId: "child", parent: "root", delegation: "working" }],
+      },
+    },
+    {
+      name: "outgoing work",
+      state: { incomingRequests: [], outgoingRequests: [{ requestId: "still-open" }] },
+    },
+    {
+      name: "open request",
+      state: { incomingRequests: [], requests: [{ requestId: "still-open", state: "active" }] },
+    },
+  ])("does not infer retirement from a quiet sidebar with $name", async ({ state }) => {
+    const c = await open({ initial: { state } });
+    const { sessionId } = await c.session();
+    await expect(c.closeSession(sessionId)).rejects.toThrow(/left visible/);
+    expect(savedStore().threads[sessionId]?.placement).toBe("active");
+    expect(calls().filter((call) => call[0] === "thread" && call[1] === "move")).toEqual([]);
+  });
+
+  it("accepts an already retired thread without another move", async () => {
+    const c = await open();
+    const { sessionId } = await c.session();
+    editStore((store) => void (store.threads[sessionId]!.placement = "retired"));
+    await c.closeSession(sessionId);
+    expect(calls().filter((call) => call[0] === "thread" && call[1] === "move")).toEqual([]);
+  });
+
+  it("does not fence follow-ups after cancellation confirms an already-retired thread", async () => {
+    const c = await open({ sends: [{ ...done(), delayMs: 5000 }] });
+    const { sessionId } = await c.session();
+    const prompt = c.prompt(sessionId);
+    await until(() => stdinPrompts().length === 1, "the active prompt starts");
+    editStore((store) => void (store.threads[sessionId]!.placement = "retired"));
+    c.connection.agent.notify(methods.agent.session.cancel, { sessionId });
+    expect(await prompt).toEqual({ stopReason: "cancelled" });
+    expect(c.stderr).not.toContain("may still be queued or running");
+    expect(calls().filter((call) => call[0] === "thread" && call[1] === "send")).toHaveLength(1);
+    await expect(c.prompt(sessionId)).rejects.toThrow(/shutting down/);
+  });
+
+  it("accepts an answered-dismissal race only for the exact unchanged item", async () => {
+    const adapter = directAdapter({
+      dismissCode: 64,
+      dismissStderr: "These questions have already been answered",
+    });
+    const { sessionId } = await adapter.newSession({ cwd: dir, mcpServers: [] });
+    const session = adapter.sessions.get(sessionId)!;
+    session.questions.set(`${sessionId}\0native-item`, {
+      holder: sessionId,
+      itemId: "native-item",
+      requestId: "held-question",
+      body: "Original question\n\nOptions: Green | Blue",
+    });
+    editStore((store) => {
+      store.threads[sessionId]!.requests["held-question"] = nativeQuestion(
+        "held-question",
+        sessionId,
+        "resolved",
+        "Original question",
+      );
+    });
+    expect(await adapter.dismiss(session)).toEqual([]);
+    expect(session.questions.size).toBe(0);
+  });
+
+  it("keeps an answered-dismissal race visible when the same id was mutated", async () => {
+    const adapter = directAdapter({
+      dismissCode: 64,
+      dismissStderr: "These questions have already been answered",
+    });
+    const { sessionId } = await adapter.newSession({ cwd: dir, mcpServers: [] });
+    const session = adapter.sessions.get(sessionId)!;
+    const key = `${sessionId}\0native-item`;
+    const ref = {
+      holder: sessionId,
+      itemId: "native-item",
+      requestId: "held-question",
+      body: "Original question\n\nOptions: Green | Blue",
+    };
+    session.questions.set(key, ref);
+    editStore((store) => {
+      store.threads[sessionId]!.requests["held-question"] = nativeQuestion(
+        "held-question",
+        sessionId,
+        "resolved",
+        "Replacement question",
+      );
+    });
+    expect(await adapter.dismiss(session)).toHaveLength(1);
+    expect(session.questions.get(key)).toEqual(ref);
+    expect(savedStore().threads[sessionId]?.placement).toBe("active");
   });
 });

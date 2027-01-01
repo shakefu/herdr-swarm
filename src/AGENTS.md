@@ -147,13 +147,15 @@
 - `ctl.ts`: `ctl` argument parsing, endpoint resolution (port label, token
   file), the socket client.
 - `river-pilot-acp.ts`: stdio ACP agent backed by River Pilot's CLI, one
-  thread per session. Idle `workflow create` in the ACP cwd, then send/wait
-  and stop; config offers from `backend models` and `act set_model`; exit-2
-  approval/option questions map to ACP permissions, other questions hand off
-  visibly while waiting; client stdin closure stops its remote turns. Prompt-
-  pipe errors are tied to child exit diagnostics and never mask cancellation
-  or turn a partial write into success. Only the CLI: no chat scraping or
-  internal link.
+  thread per session. Idle `workflow create` in the ACP cwd, then send/wait;
+  config offers from `backend models` and `act set_model`. Poll the exact keyed
+  request without resubmitting prompts; validate native item identity/holder,
+  hand off malformed or unrepresentable work, and fence mutations against
+  cancellation/close. Cancel queue-only before an exact-status stop. Retire
+  only with fresh sidebar plus full-graph evidence, retaining failed closes
+  for retry and interrupting local waiters on shutdown. Prompt-pipe errors
+  retain CLI diagnostics and never mask cancellation or turn a partial write
+  into success. Only the CLI: no chat scraping or internal link.
 - `registry.ts`: the built-in agent table, user overrides, PATH lookup with
   the install-directory fallback (`findCommand`). Its `river-pilot-acp` entry
   runs this bundle's stdio-only subcommand, with no session MCP (`mcp: false`).

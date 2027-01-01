@@ -271,6 +271,10 @@ describe("shepherd bridge", () => {
     expect(s.starts()).toEqual([{ turn: 1, text: joined, source: "event" }]);
     await s.status("done");
 
+    // The join event is emitted when hc spawns the terminal, before the new
+    // bridge's ACP session necessarily exists. Its socket can already accept
+    // connections while prompt still answers no_session.
+    await until(() => fake.get(worker)?.status?.state === "idle", `${worker} to be ready`);
     await prompt(worker, "ping");
     await s.ended(2);
     const done = `<swarm-events count="1">\n<event type="done" terminal="${worker}" agent="fake" kind="bridge" via="child" turn="1">\npong\n</event>\n</swarm-events>`;

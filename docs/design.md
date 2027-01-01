@@ -64,6 +64,39 @@ its PTY stdin (`hc send` works) and prints the transcript to stdout
 (`hc read` works). The socket adds structure; it is not required for
 coordination.
 
+### River Pilot ACP adapter
+
+`herdr-swarm river-pilot-acp` is a stdio-only ACP agent over River Pilot's
+structured CLI, not a bridge to its internal link protocol. One ACP session
+owns one native thread, created idle in the session's absolute `cwd`. Model
+and effort stay on `workflow create` and `act set_model`; ACP MCP servers are
+not forwarded to the native thread. Text is delivered to `thread send ... -`
+on stdin. A returned request key is resumed with `thread wait`, never sent
+again after a local timeout.
+
+Only native pending item identity can authorize a mutation: an approval's own
+item id, or a question's inner question id within its request batch, together
+with the item's holder thread. Malformed, inferred, queued foreign, batched,
+free-text and multiple-selection work is handed off to its native thread link
+rather than approximated through ACP permission options. Cancellation first
+deletes only the exact derived queue entry and inspects that request's state;
+only proof that this same request is active permits `thread stop`. A refusal
+while the entry is `Sending` is inspected, not assumed complete. New prompts
+stay fenced until an uncertain keyed cancellation settles.
+
+`session/close`, stdin EOF and caught signals use bounded, idempotent cleanup.
+They fence late replies and native mutations, reap owned CLI descendants, and
+wait for admitted session work before retirement. Close deletes only its own
+pending native question when its original request, holder and content can be
+proved; it does not dismiss delegated or foreign work. Fresh sidebar and full
+state projections must both clear queue, pending work and graph obligations
+before `thread move <id> retired`. A timeout, refusal or unfamiliar state
+retains the local session and visible native thread for retry or manual
+cleanup. A lost create response is conservatively rolled back by both its
+requested root id and any returned id, never by deleting the thread. The
+adapter has no session resume, streamed tokens or incremental native tool
+transcript.
+
 ## Permissions
 
 No human in the loop. Two modes, set per spawn with `--permissions`:
@@ -2582,18 +2615,18 @@ shares that list between `session/new` and `session/load`.
   - stdio: `{ "name", "command", "args"?, "env"? }` (`type` omitted or `"stdio"`)
   - http: `{ "type": "http", "name", "url", "headers"? }`
   - sse: `{ "type": "sse", "name", "url", "headers"? }`
-  `args` defaults to `[]`; `env` and `headers` default to `[]` and accept either
-  a `Record<string, string>` object or ACP's `Array<{ name, value }>`.
-  Names and commands must be nonempty strings, args must be strings, header and
-  env names must not contain whitespace or control characters, header names
-  must be HTTP tokens (RFC 9110, so a pasted `Authorization:` is refused), env
-  names must not contain `=`, and after expansion a header value must not hold
-  CR, LF or NUL and an env value must not hold NUL (each error is fixed text that
-  never quotes the value), and remote URLs
-  must be absolute HTTP(S) URLs (trimmed and normalized to `URL.href`). Explicit
-  `type: "stdio"` is normalized to ACP's untagged stdio form. Relative stdio
-  `command` values (such as `npx`) are accepted and resolve against the agent's
-  working directory.
+    `args` defaults to `[]`; `env` and `headers` default to `[]` and accept either
+    a `Record<string, string>` object or ACP's `Array<{ name, value }>`.
+    Names and commands must be nonempty strings, args must be strings, header and
+    env names must not contain whitespace or control characters, header names
+    must be HTTP tokens (RFC 9110, so a pasted `Authorization:` is refused), env
+    names must not contain `=`, and after expansion a header value must not hold
+    CR, LF or NUL and an env value must not hold NUL (each error is fixed text that
+    never quotes the value), and remote URLs
+    must be absolute HTTP(S) URLs (trimmed and normalized to `URL.href`). Explicit
+    `type: "stdio"` is normalized to ACP's untagged stdio form. Relative stdio
+    `command` values (such as `npx`) are accepted and resolve against the agent's
+    working directory.
 - **Environment expansion**: `${ENV_VAR}` placeholders in `url`, `headers`
   values, and `env` values are expanded from the bridge's environment so secrets
   can stay out of `mcp.json`. Expansion happens once; names, commands and args
