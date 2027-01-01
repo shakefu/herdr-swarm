@@ -28,6 +28,7 @@ import {
   parseRiverPilotJson,
   RiverPilotAcp,
   RIVER_PILOT_ARGS_JSON,
+  RIVER_PILOT_RETIRE_TIMEOUT_MS,
   riverPilotCommand,
   riverPilotRequestId,
 } from "../src/river-pilot-acp.ts";
@@ -63,6 +64,7 @@ type Scenario = {
   moveStderr?: string;
   moveFailures?: number;
   moveDelayMs?: number;
+  detailsDelayMs?: number;
   dismissCode?: number;
   dismissStderr?: string;
   detailsCode?: number;
@@ -1259,6 +1261,85 @@ describe("river-pilot-acp", () => {
     ]);
     expect(calls().flat()).not.toContain("deleted");
     expect(savedStore().threads[sessionId]?.placement).toBe("retired");
+    expect(rawCalls().some((call) => call.request === "views")).toBe(true);
+    expect(calls()).toContainEqual(["thread", "list", "--json"]);
+    expect(calls()).toContainEqual([
+      "workflow",
+      "details",
+      "--thread",
+      sessionId,
+      `id=${sessionId}`,
+      "--json",
+    ]);
+    // A successful retirement never attempts the peer-only agent state read.
+    expect(JSON.stringify(rawCalls())).not.toContain("agentRead");
+  });
+
+  it("the fake refuses the peer-only retirement state read for a local CLI", async () => {
+    const adapter = directAdapter();
+    const { sessionId } = await adapter.newSession({ cwd: dir, mcpServers: [] });
+    await expect(
+      adapter.cli.call({
+        request: "workflow",
+        threadId: sessionId,
+        operation: "details",
+        input: { id: sessionId, view: "state", agentRead: true },
+      }),
+    ).rejects.toThrow(/exited 70: .*peer agent reads require a trusted linked peer connection/);
+  });
+
+  it("matches native refusal status when the exact queued message is already gone", async () => {
+    const adapter = directAdapter();
+    const { sessionId } = await adapter.newSession({ cwd: dir, mcpServers: [] });
+    await expect(
+      adapter.cli.execNull([
+        "act",
+        "delete_queued",
+        `id=${sessionId}`,
+        "request=already-gone",
+        "--json",
+      ]),
+    ).rejects.toThrow(/exited 70: .*no longer queued/);
+  });
+
+  it.each([
+    { delegation: null },
+    { delegation: "finished" },
+    { delegation: { state: "finished" } },
+  ])("accepts native omitted raw defaults and settled delegation $delegation", ({ delegation }) => {
+    const adapter = directAdapter();
+    expect(
+      adapter.retirementGraphBlock(
+        {
+          thread: {
+            id: "root",
+            status: "idle",
+            activeTurn: false,
+            placement: "active",
+            // parent, delegate and runningTools are omitted by native serde
+            // for a root, false and the empty vector respectively.
+            delegation,
+          },
+          outstandingRequests: [],
+          // The independently required sidebar still proves parent and the
+          // numeric zero counters; missing raw defaults cannot bypass it.
+          threads: [
+            {
+              id: "root",
+              parent: null,
+              status: "idle",
+              activeTurn: false,
+              placement: "active",
+              queued: 0,
+              runningTools: 0,
+              pendingQuestion: null,
+              pendingApproval: null,
+            },
+          ],
+        },
+        "root",
+      ),
+    ).toBeUndefined();
   });
 
   it("changes model and effort through act set_model with each model's advertised efforts", async () => {
@@ -1330,6 +1411,40 @@ describe("river-pilot-acp", () => {
     expect(c.texts()).not.toContain("Late answer");
     expect(savedStore().threads[sessionId]?.placement).toBe("retired");
     expect(calls().filter((call) => call[0] === "thread" && call[1] === "stop")).toHaveLength(1);
+  });
+
+  it("allows retirement evidence observed inside the attempt deadline", async () => {
+    const adapter = directAdapter();
+    const { sessionId } = await adapter.newSession({ cwd: dir, mcpServers: [] });
+    const inspect = adapter.retirementGraph.bind(adapter);
+    adapter.retirementGraph = async (session, deadline) => {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      return inspect(session, deadline);
+    };
+    await adapter.close(sessionId);
+    expect(savedStore().threads[sessionId]?.placement).toBe("retired");
+    expect(calls().filter((call) => call[0] === "thread" && call[1] === "move")).toHaveLength(1);
+  });
+
+  it("rejects late retirement evidence and permits only a fresh retry", async () => {
+    const adapter = directAdapter();
+    adapter.cli.env[RIVER_PILOT_RETIRE_TIMEOUT_MS] = "150";
+    const { sessionId } = await adapter.newSession({ cwd: dir, mcpServers: [] });
+    const inspect = adapter.retirementGraph.bind(adapter);
+    adapter.retirementGraph = async (session, deadline) => {
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      return inspect(session, deadline);
+    };
+    await expect(adapter.close(sessionId)).rejects.toThrow(/retire .* exceeded 150ms/);
+    // Let the losing observation finish. Neither its helpers nor this cleanup
+    // attempt may use the already-consumed deadline to issue a native move.
+    await new Promise((resolve) => setTimeout(resolve, 375));
+    expect(savedStore().threads[sessionId]?.placement).toBe("active");
+    expect(calls().filter((call) => call[0] === "thread" && call[1] === "move")).toEqual([]);
+    adapter.retirementGraph = inspect;
+    adapter.cli.env[RIVER_PILOT_RETIRE_TIMEOUT_MS] = "2000";
+    await adapter.close(sessionId);
+    expect(savedStore().threads[sessionId]?.placement).toBe("retired");
   });
 
   it("allows a supported close to finish a bounded native stop", async () => {
@@ -1456,22 +1571,43 @@ describe("river-pilot-acp", () => {
   it.each([
     {
       name: "unresolved child",
-      state: {
-        unresolvedWork: true,
-        children: [{ threadId: "child", parent: "root", delegation: "working" }],
+      edit: (store: TestStore, sessionId: string) => {
+        store.threads.child = {
+          ...structuredClone(store.threads[sessionId]!),
+          id: "child",
+          root_id: "child",
+          parent: sessionId,
+          delegation: "working",
+          _status: "running",
+        };
       },
     },
     {
       name: "outgoing work",
-      state: { outgoingRequests: [{ requestId: "still-open" }] },
+      edit: (store: TestStore, sessionId: string) => {
+        store.threads[sessionId]!.requests["outgoing-work"] = {
+          requestId: "outgoing-work",
+          threadId: "remote-callee",
+          caller: { kind: "thread", thread: sessionId },
+          state: "active",
+        };
+      },
     },
     {
-      name: "open request",
-      state: { requests: [{ requestId: "still-open", state: "active" }] },
+      name: "incoming work",
+      edit: (store: TestStore, sessionId: string) => {
+        store.threads[sessionId]!.requests["incoming-work"] = {
+          requestId: "incoming-work",
+          threadId: sessionId,
+          caller: { kind: "thread", thread: "remote-caller" },
+          state: "active",
+        };
+      },
     },
-  ])("does not infer retirement from a quiet sidebar with $name", async ({ state }) => {
-    const c = await open({ initial: { state } });
+  ])("does not infer retirement from a quiet sidebar with $name", async ({ edit }) => {
+    const c = await open();
     const { sessionId } = await c.session();
+    editStore((store) => edit(store, sessionId));
     await expect(c.closeSession(sessionId)).rejects.toThrow(/left visible/);
     expect(savedStore().threads[sessionId]?.placement).toBe("active");
     expect(calls().filter((call) => call[0] === "thread" && call[1] === "move")).toEqual([]);
@@ -1498,7 +1634,7 @@ describe("river-pilot-acp", () => {
     await expect(c.prompt(sessionId)).rejects.toThrow(/shutting down/);
   });
 
-  it("accepts an answered-dismissal race only for the exact unchanged item", async () => {
+  it("accepts an answered-dismissal race only for the exact original request", async () => {
     const adapter = directAdapter({
       dismissCode: 64,
       dismissStderr: "These questions have already been answered",
@@ -1521,6 +1657,13 @@ describe("river-pilot-acp", () => {
     });
     expect(await adapter.dismiss(session)).toEqual([]);
     expect(session.questions.size).toBe(0);
+    expect(calls()).toContainEqual([
+      "backend",
+      "request_status",
+      `threadId=${sessionId}`,
+      "requestId=held-question",
+      "--json",
+    ]);
   });
 
   it("keeps an answered-dismissal race visible when the same id was mutated", async () => {
@@ -1542,7 +1685,7 @@ describe("river-pilot-acp", () => {
       store.threads[sessionId]!.requests["held-question"] = nativeQuestion(
         "held-question",
         sessionId,
-        "resolved",
+        "pending",
         "Replacement question",
       );
     });

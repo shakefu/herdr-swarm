@@ -278,19 +278,23 @@ schedule a detached stop or retirement afterward.
 
 `session/close` and adapter shutdown do not admit new work. They interrupt
 local waiters, reap owned CLI children, and retire only a thread whose fresh
-sidebar and full-state evidence both permit it. Pending local operations,
-active or queued work, pending questions/approvals, unfamiliar status,
-unresolved children, incoming/outgoing work, and other graph obligations leave
-the thread visible and the close failure actionable. Close never deletes a
-thread or answers/dismisses another turn's or delegated child's item. It may
-dismiss only an unresolved question it observed for this session's own root
-request; an answered item is verified again rather than blindly dismissed. A
-native retirement refusal or timeout leaves the session retained for a later,
-idempotent close attempt. The adapter never requests `deleted` placement or
-directly deletes a thread. Native may discard a closable empty thread with no
-saved content as part of `thread move ... retired`; a nonempty conversation is
-retained. Already-retired threads are safe to close. Stdin
-closure and `SIGTERM` use this same bounded global cleanup, including rollback
+local CLI evidence permits it. The peer-only `read_thread(view="state")` is not
+available to this adapter: `views`, raw `workflow details`, `thread show` and
+`thread list` independently expose thread-to-thread requests, delegation,
+queue/tool work and pending items. Pending local operations, active or queued
+work, pending questions/approvals, unfamiliar status, unresolved children,
+incoming/outgoing work, and other graph obligations leave the thread visible
+and the close failure actionable. Close never deletes a thread or
+answers/dismisses another turn's or delegated child's item. It may dismiss only
+an unresolved question it observed for this session's own root request; an
+already-answered race is checked against that exact request's local pending
+state rather than inferred from a missing field. A native retirement refusal or
+timeout leaves the session retained for a later, idempotent close attempt. The
+adapter never requests `deleted` placement or directly deletes a thread.
+Native may discard a closable empty thread with no saved content as part of
+`thread move ... retired`; a nonempty conversation is retained.
+Already-retired threads are safe to close. Stdin closure and `SIGTERM` use
+this same bounded global cleanup, including rollback
 of a create whose result was interrupted. A late CLI result cannot answer a
 permission or publish a completion after shutdown has fenced the turn.
 Approvals become ACP permission prompts. Allow and `allow_always` both issue a

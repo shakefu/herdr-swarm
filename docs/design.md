@@ -90,11 +90,15 @@ supported close call within its three-second exit grace. Exceeding the budget
 is a reported, recoverable failure, never a detached cleanup that could race
 later human work.
 They fence late replies and native mutations, reap owned CLI descendants, and
-wait for admitted session work before retirement. Close deletes only its own
+wait for admitted session work before retirement. Close dismisses only its own
 pending native question when its original request, holder and content can be
-proved; it does not dismiss delegated or foreign work. Fresh sidebar and full
-state projections must both clear queue, pending work and graph obligations
-before `thread move <id> retired`. A timeout, refusal or unfamiliar state
+proved; it does not dismiss delegated or foreign work. A local CLI cannot use
+the trusted-peer-only `read_thread(view="state")`. It instead checks fresh
+sidebar entries, raw `workflow details`, local `views` outstanding requests,
+and `thread list` children before `thread move <id> retired`. Exact-request
+`backend request_status` exposes pending items, not retained resolved Items;
+its explicit null is not promoted to a fabricated full-state graph. A timeout,
+refusal or unfamiliar state
 retains the local session and visible native thread for retry or manual
 cleanup. Retirement never requests `deleted` placement. Native may itself
 discard a closable empty thread with no saved content during the move; saved

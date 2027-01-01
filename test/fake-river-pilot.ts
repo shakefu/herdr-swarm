@@ -60,6 +60,7 @@ type Scenario = {
   moveStderr?: string;
   moveFailures?: number;
   moveDelayMs?: number;
+  detailsDelayMs?: number;
   detailsCode?: number;
   detailsStderr?: string;
   dismissCode?: number;
@@ -413,6 +414,7 @@ function sidebar(e: Entry): Any {
     activeTurn: e.activeTurn,
     placement: e.placement,
     queued: e.queue.length,
+    runningTools: Array.isArray(e.runningTools) ? e.runningTools.length : (e.runningTools ?? 0),
     model: e.model,
     effort: e.effort,
     // Native pending sidebar entries are summaries, never full Item objects.
@@ -449,40 +451,70 @@ function show(threadId: string): Any {
   if (e.placement === "retired") return { thread: null, messages: structuredClone(e.messages) };
   return { thread: sidebar(e), messages: structuredClone(e.messages) };
 }
-function fullState(threadId: string): Any {
+function localThreadDetails(threadId: string): Any {
   const e = at(threadId);
-  const question = Object.values(e.requests).find(
-    (r) => r.question?.threadId === e.id && isPending(r.question),
-  )?.question;
-  const state: Any = {
-    threadId: e.id,
-    title: e.title,
-    status: e._status,
-    activeTurn: e.activeTurn,
-    placement: e.placement,
-    parent: e.parent ?? null,
-    delegation: e.delegation ?? null,
-    queuePaused: e.queuePaused === true,
-    blockedOnQuestion: !!question,
-    pendingQuestion: question ?? null,
-    queued: structuredClone(e.queue),
-    runningTools: [],
-    waitingOnTools: [],
-    compacting: false,
-    unresolvedWork: false,
-    requests: Object.values(e.requests).filter((r) => r.state !== "completed"),
-    peerInbox: [],
-    pendingAnswers: [],
-    children: [],
-    // Native state exposes requests and outgoingRequests, not incomingRequests.
-    outgoingRequests: [],
-    needsHuman: [],
-    resolvedNeeds: [],
-    // Entry.state can expose graph work absent from the sidebar, or malformed
-    // native data, without weakening the happy-path fixture.
-    ...(e.state ?? {}),
+  // header_details wraps the native Thread record. Runtime fixture fields are
+  // deliberately not promoted into a peer-only state/graph projection.
+  const {
+    queue: _queue,
+    requests: _requests,
+    root_id: _rootId,
+    workflow_id: _workflowId,
+    _status,
+    state: _state,
+    ...record
+  } = e;
+  const result: Any = {
+    thread: {
+      ...record,
+      status: _status,
+      parent: e.parent as unknown,
+      delegation: (e.delegation ?? null) as unknown,
+      delegate: (e.delegate ?? false) as unknown,
+      // Preserve invalid test fixtures; only native's ordinary empty vector
+      // gets the serde skip_serializing_if treatment below.
+      runningTools: e.runningTools as unknown,
+      queuePaused: e.queuePaused === true,
+    },
   };
-  return structuredClone(state);
+  if (result.thread.delegate === false) delete result.thread.delegate;
+  if (result.thread.runningTools?.length === 0) delete result.thread.runningTools;
+  return result;
+}
+function localViews(store = readStore()): Any {
+  const outstandingRequests: Any[] = [];
+  for (const entry of Object.values(store.threads)) {
+    for (const request of Object.values(entry.requests)) {
+      if (request.caller?.kind !== "thread" || request.state === "completed") continue;
+      outstandingRequests.push({
+        id: request.requestId,
+        threadId: request.threadId ?? entry.id,
+        callerId: request.caller.thread,
+        state: request.state,
+        summary: "",
+      });
+    }
+  }
+  return { outstandingRequests, hostedRequests: [], closable: [], discards: false };
+}
+function localRequestStatus(threadId: string, requestId: string): Any {
+  const e = at(threadId);
+  const item = e.requests[requestId];
+  if (!item) {
+    process.stderr.write(`fake river-pilot: no request ${requestId}\n`);
+    process.exit(64);
+  }
+  // Native does not return retained resolved Items here, only current pending
+  // ones. It also does not echo threadId/requestId: the exact CLI query binds it.
+  return {
+    state: item.state,
+    outcome: item.outcome ?? null,
+    reply: item.reply ?? null,
+    replyId: item.replyId ?? null,
+    thread: { status: e._status, queuePaused: e.queuePaused === true, placement: e.placement },
+    question: isPending(item.question) ? structuredClone(item.question) : null,
+    approval: isPending(item.approval) ? structuredClone(item.approval) : null,
+  };
 }
 
 if (args[0] === "act" && args[1] === "delete_queued") {
@@ -536,8 +568,10 @@ if (args[0] === "act" && args[1] === "delete_queued") {
   if (!result.removed) {
     // Native Store::queued_message uses this exact error for a request whose
     // queue row is already gone (including completed and active requests).
+    // eval_call turns it into an error frame; the CLI classifies every daemon
+    // error frame as Refused, rather than exposing the underlying anyhow exit.
     process.stderr.write("fake river-pilot: This message is no longer queued\n");
-    process.exit(1);
+    process.exit(70);
   }
   // Native Action outcomes are JSON null, not an object describing the deletion.
   finish(null);
@@ -549,74 +583,57 @@ if (args[0] === "act" && args[1] === "delete_queued") {
     process.stderr.write("fake river-pilot: dismiss_question requires --thread and id=<item>\n");
     process.exit(64);
   }
-  change((s) => {
-    const e = at(thread, s);
-    let found = false;
-    for (const request of Object.values(e.requests)) {
-      const holder = request.question;
-      if (!holder || holder.threadId !== thread || holder.id !== id) continue;
-      if (holder.state === "resolved") {
-        if (holder.request?.dismissed === true) return;
-        process.stderr.write("fake river-pilot: These questions have already been answered\n");
-        process.exit(64);
-      }
-      if (!isPending(holder)) continue;
-      holder.state = "resolved";
-      holder.request.dismissed = true;
-      for (const q of holder.request.questions ?? []) q.answer = { selected: [], skipped: true };
-      // Dismissal retains the Item and does not fabricate completion of its request.
-      found = true;
-    }
-    if (!found) {
-      process.stderr.write("fake river-pilot: no pending question; already answered\n");
-      process.exit(64);
-    }
-    e.hold = "";
-  });
-  raw({ request: "workflow", operation: "dismiss_question", threadId: thread, id });
   if (scenario.dismissCode) {
+    // Native failures happen before the mutation. Tests may set up an already
+    // resolved Item explicitly to model a human winning the resolution race.
     process.stderr.write(scenario.dismissStderr ?? "dismissal failed");
     process.exitCode = scenario.dismissCode;
-  } else finish(null);
+  } else
+    change((s) => {
+      const e = at(thread, s);
+      let found = false;
+      for (const request of Object.values(e.requests)) {
+        const holder = request.question;
+        if (!holder || holder.threadId !== thread || holder.id !== id) continue;
+        if (holder.state === "resolved") {
+          if (holder.request?.dismissed === true) return;
+          process.stderr.write("fake river-pilot: These questions have already been answered\n");
+          process.exit(64);
+        }
+        if (!isPending(holder)) continue;
+        holder.state = "resolved";
+        holder.request.dismissed = true;
+        for (const q of holder.request.questions ?? []) q.answer = { selected: [], skipped: true };
+        // Dismissal retains the Item and does not fabricate completion of its request.
+        found = true;
+      }
+      if (!found) {
+        process.stderr.write("fake river-pilot: no pending question; already answered\n");
+        process.exit(64);
+      }
+      e.hold = "";
+    });
+  raw({ request: "workflow", operation: "dismiss_question", threadId: thread, id });
+  if (!scenario.dismissCode) finish(null);
 } else if (args[0] === "call") {
   flags(2, []);
   const call = JSON.parse(args[1]!);
   raw({ ...call, cwd: call.input?.cwd });
   if (call.request === "backend" && call.method === "request_status") {
-    const e = at(call.params.threadId);
-    const item = e.requests[call.params.requestId];
-    if (!item) {
-      process.stderr.write(`fake river-pilot: no request ${call.params.requestId}\n`);
-      process.exit(64);
-    }
-    raw({
-      request: "backend",
-      method: "request_status",
-      threadId: e.id,
-      requestId: item.requestId,
-      state: item.state,
-    });
-    finish({
-      ...item,
-      requestId: item.requestId,
-      thread: { status: e._status, queuePaused: e.queuePaused === true, placement: e.placement },
-    });
+    finish(localRequestStatus(call.params.threadId, call.params.requestId));
+  } else if (call.request === "views") {
+    finish(localViews());
   } else if (call.request === "workflow" && call.operation === "details") {
-    if (
-      call.input?.id !== call.threadId ||
-      call.input?.view !== "state" ||
-      call.input?.agentRead !== true
-    ) {
+    // This read policy is checked before the daemon would deserialize the
+    // agent's ReadThread input. A local app CLI is not Actor::Peer.
+    if (call.input?.agentRead === true) {
       process.stderr.write(
-        "fake river-pilot: details requires the exact id, state view and agentRead\n",
+        "fake river-pilot: peer agent reads require a trusted linked peer connection\n",
       );
-      process.exit(64);
+      process.exit(70);
     }
-    raw({ request: "workflow", operation: "details", threadId: call.threadId, view: "state" });
-    if (scenario.detailsCode) {
-      process.stderr.write(scenario.detailsStderr ?? "state read failed");
-      process.exitCode = scenario.detailsCode;
-    } else finish(fullState(call.threadId));
+    process.stderr.write(`fake river-pilot: invalid local read_thread id: ${call.input?.id}\n`);
+    process.exit(64);
   } else if (call.request === "backend" && call.method === "models") {
     finish(
       scenario.models ?? {
@@ -762,6 +779,37 @@ if (args[0] === "act" && args[1] === "delete_queued") {
   });
   // A finite inspection must return, including while work remains active.
   emitStatus({ ...visible, requestId: item.requestId, threadId: item.threadId }, fixture);
+} else if (args[0] === "backend" && args[1] === "request_status") {
+  flags(2, ["threadId", "requestId"]);
+  const threadId = args.find((a) => a.startsWith("threadId="))?.slice(9);
+  const requestId = args.find((a) => a.startsWith("requestId="))?.slice(10);
+  if (!threadId || !requestId) {
+    process.stderr.write("fake river-pilot: request_status requires threadId and requestId\n");
+    process.exit(64);
+  }
+  raw({ request: "backend", method: "request_status", threadId, requestId });
+  finish(localRequestStatus(threadId, requestId));
+} else if (args[0] === "workflow" && args[1] === "details") {
+  flags(2, ["--thread", "id"]);
+  const thread = option("--thread");
+  const id = args.find((a) => a.startsWith("id="))?.slice(3);
+  if (!thread || !id) {
+    process.stderr.write("fake river-pilot: workflow details requires --thread and id\n");
+    process.exit(64);
+  }
+  raw({ request: "workflow", operation: "details", threadId: thread, id });
+  if (scenario.detailsDelayMs) await sleep(scenario.detailsDelayMs);
+  if (scenario.detailsCode) {
+    process.stderr.write(scenario.detailsStderr ?? "details read failed");
+    process.exitCode = scenario.detailsCode;
+  } else finish(localThreadDetails(id));
+} else if (args[0] === "thread" && args[1] === "list") {
+  flags(2, []);
+  const threads = Object.values(readStore().threads)
+    .filter((entry) => entry.placement !== "retired")
+    .map((entry) => sidebar(entry));
+  raw({ request: "thread", operation: "list", count: threads.length });
+  finish(threads);
 } else if (args[0] === "thread" && args[1] === "show") {
   flags(3, []);
   const root = at(args[2]!);
@@ -856,13 +904,11 @@ if (args[0] === "act" && args[1] === "delete_queued") {
     placement !== "retired" ||
     e.placement !== "active" ||
     e.activeTurn ||
-    e.queue.length ||
-    Object.values(e.requests).some(
-      (r) => !["completed", "failed", "stopped", "cancelled"].includes(r.state),
-    ) ||
-    Object.values(e.requests).some((r) => isPending(r.question) || isPending(r.approval)) ||
-    fullState(id).unresolvedWork !== false ||
-    fullState(id).outgoingRequests.length !== 0
+    ["running", "waiting", "delegating"].includes(e._status) ||
+    (e.parent != null && e.delegation !== "finished") ||
+    Object.values(readStore().threads).some(
+      (child) => child.parent === id && child.delegation !== "finished",
+    )
   ) {
     process.stderr.write(`fake river-pilot: unsafe or unsupported move ${placement}\n`);
     process.exit(64);

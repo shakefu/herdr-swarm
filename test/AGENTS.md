@@ -21,12 +21,14 @@
   (`inputBoxArgv`), Claude Code's input box holding a suggestion or a
   draft, for the `command` tests.
 - `fake-river-pilot.ts`: a files-only fake River Pilot CLI with persistent
-  keyed requests, native nested items, holder ids, separate resolved items,
-  queue deletion/stop, dismissal, sidebar versus full-state evidence, retired
-  placement and signal logs. Its scenario scripts model discovery, create,
-  config, delayed send/wait/stop/close, native failures and graph state. Strict
-  flag allowlists reject unsupported options and wrong wire spellings such as
-  `thread_id`. Every invocation stays in its sandbox, never a real daemon.
+  keyed requests, native nested pending/resolved items, holder ids, queue
+  deletion/stop, dismissal, local sidebar/serde-shaped raw details, request
+  views, retired placement and signal logs. It rejects peer-only agent reads
+  for the local CLI. Its scenario scripts model discovery, create, config,
+  delayed send/wait/stop/close/native-details, native failures and graph state.
+  Strict flag allowlists
+  reject unsupported options and wrong wire spellings such as `thread_id`.
+  Every invocation stays in its sandbox, never a real daemon.
 - `river-pilot-acp.test.ts`: the real CLI subcommand under an ACP client:
   idle thread creation, text replies, model effort, keyed retry, full-form and
   malformed-item handoffs, holder collisions, queued foreign work, discrete
