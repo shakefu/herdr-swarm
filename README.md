@@ -259,7 +259,10 @@ id. An item belonging to another turn while ours is queued is handed off, not
 answered. Malformed approvals, inferred approvals, batches, forms, multiple
 selections, duplicate choices, and free-text or changed questions are never
 partially answered; their full visible context and native thread link are
-handed off.
+handed off. A human answering that question first is accepted only when the
+exact original request is active with a null outcome and explicitly has no
+pending question or approval; an active native request has no request outcome,
+not a synthetic `answered` or `dismissed` value.
 
 Cancellation terminates owned waiting CLI processes and deletes only our keyed
 queue entry before checking that exact request. Only an exact request proven
@@ -319,7 +322,7 @@ The CLI executable and arguments are configurable without a shell:
 | `HERDR_SWARM_RIVER_PILOT_TITLE`                                   | New thread title (default `herdr-swarm ACP session`)                    |
 | `HERDR_SWARM_RIVER_PILOT_WAIT_SECS`                               | Timeout for each send/wait invocation (default `21600`)                 |
 | `HERDR_SWARM_RIVER_PILOT_COMMAND_TIMEOUT_MS`                      | Timeout for other CLI calls (default `60000`)                           |
-| `HERDR_SWARM_RIVER_PILOT_RETIRE_TIMEOUT_MS`                       | Cleanup/retirement deadline per close or shutdown (default `2000`)       |
+| `HERDR_SWARM_RIVER_PILOT_RETIRE_TIMEOUT_MS`                       | Cleanup/retirement deadline per close or shutdown (default `2000`)      |
 
 An `agents.json` entry can override `command`, `args`, or these `env` values,
 including for a machine-local launcher. The installed bundle avoids a second

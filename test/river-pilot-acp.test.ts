@@ -67,6 +67,8 @@ type Scenario = {
   detailsDelayMs?: number;
   dismissCode?: number;
   dismissStderr?: string;
+  answerCode?: number;
+  answerStderr?: string;
   detailsCode?: number;
   detailsStderr?: string;
   ignoreSigterm?: boolean;
@@ -74,12 +76,21 @@ type Scenario = {
   store?: TestStore;
   [key: string]: unknown;
 };
+type TestItem = {
+  id?: string;
+  state?: string;
+  request?: {
+    questions?: Record<string, unknown>[];
+    [key: string]: unknown;
+  };
+  [key: string]: unknown;
+};
 type TestRequest = {
   requestId: string;
   threadId: string;
   state: string;
-  question?: Record<string, unknown> | null;
-  approval?: Record<string, unknown> | null;
+  question?: TestItem | null;
+  approval?: TestItem | null;
   [key: string]: unknown;
 };
 type TestEntry = {
@@ -117,7 +128,7 @@ const undeliverablePrompt = () => "x".repeat(4 * 1024 * 1024);
 function approval(id: string): Step {
   return fixture(2, {
     state: "active",
-    outcome: "pending",
+    outcome: null,
     approval: {
       id,
       kind: "approval",
@@ -129,7 +140,7 @@ function question(id: string, options: unknown, multiple = false): Step {
   return fixture(2, {
     questionId: id,
     state: "active",
-    outcome: "pending",
+    outcome: null,
     question: {
       id,
       question: "Which approach should I use?",
@@ -402,7 +413,7 @@ function nativeQuestion(
     requestId,
     threadId,
     state: "active",
-    outcome: "pending",
+    outcome: null,
     question: {
       id,
       threadId,
@@ -619,7 +630,7 @@ describe("river-pilot-acp", () => {
 
   it("joins text blocks, returns the reply as one update, and resumes a timed-out request", async () => {
     const c = await open({
-      sends: [fixture(3, { state: "active", outcome: "pending" }), done("part two")],
+      sends: [fixture(3, { state: "active", outcome: null }), done("part two")],
       waits: [done("part one")],
     });
     const { sessionId } = await c.session();
@@ -728,7 +739,7 @@ describe("river-pilot-acp", () => {
         { ...done(), readStdin: false, delayMs: 5000 },
         done("Follow-up after broken-pipe cancellation"),
       ],
-      waits: [fixture(3, { state: "active", outcome: "pending" })],
+      waits: [fixture(3, { state: "active", outcome: null })],
       stopDelayMs: 100,
     });
     const { sessionId } = await c.session();
@@ -744,6 +755,192 @@ describe("river-pilot-acp", () => {
       stopReason: "end_turn",
     });
     expect(c.texts()).toBe("Follow-up after broken-pipe cancellation");
+  });
+
+  it("recovers an answered-elsewhere race from native exact-request evidence", async () => {
+    const c = await open({
+      sends: [question("q1", ["Green", "Blue"])],
+      waits: [done("The human's answer continued")],
+    });
+    const { sessionId } = await c.session();
+    c.holdPermissions = true;
+    const prompt = c.prompt(sessionId);
+    await until(() => c.permissions.length === 1, "the question reaches ACP");
+    let requestId = "";
+    editStore((store) => {
+      const thread = store.threads[sessionId]!;
+      const request = Object.values(thread.requests).find((item) => item.question?.id === "q1")!;
+      requestId = request.requestId;
+      expect(request.state).toBe("active");
+      expect(request.outcome ?? null).toBeNull();
+      // A competing River Pilot answer retains this resolved Item, but the
+      // original request stays active with no outcome. Its status has no
+      // answered/dismissed request-outcome value.
+      request.question = {
+        ...request.question,
+        state: "resolved",
+        request: {
+          ...request.question?.request,
+          questions: [
+            {
+              ...request.question?.request?.questions?.[0],
+              answer: { selected: ["Green"], skipped: false },
+            },
+          ],
+        },
+      };
+      delete request.outcome;
+    });
+    // ACP races with a different selection. Native returns "already answered"
+    // instead of overwriting the River Pilot answer with Blue.
+    c.replyToPermission("option-1");
+    expect(await prompt).toEqual({ stopReason: "end_turn" });
+    expect(c.texts()).toBe("The human's answer continued");
+    expect(calls()).toContainEqual([
+      "answer",
+      sessionId,
+      "--question",
+      "q1",
+      "--choose=Blue",
+      "--json",
+    ]);
+    expect(calls()).toContainEqual([
+      "backend",
+      "request_status",
+      `threadId=${sessionId}`,
+      `requestId=${requestId}`,
+      "--json",
+    ]);
+  });
+
+  it("does not recover an answer race into a pending same-id replacement", async () => {
+    const c = await open({
+      sends: [question("q1", ["Green", "Blue"])],
+      waits: [done("Must not overwrite the replacement")],
+      answerCode: 70,
+      answerStderr: "These questions have already been answered",
+    });
+    const { sessionId } = await c.session();
+    c.holdPermissions = true;
+    const prompt = c.prompt(sessionId);
+    await until(() => c.permissions.length === 1, "the original question reaches ACP");
+    editStore((store) => {
+      const request = Object.values(store.threads[sessionId]!.requests).find(
+        (item) => item.question?.id === "q1",
+      )!;
+      request.question!.request!.questions![0]!.question = "Replacement question";
+    });
+    c.replyToPermission("option-0");
+    await expect(prompt).rejects.toThrow(/already been answered/);
+    expect(c.texts()).toBe("");
+    expect(Object.values(savedStore().threads[sessionId]!.requests)[0]?.question?.state).toBe(
+      "pending",
+    );
+  });
+
+  async function directQuestionSettlement(scenario: Scenario = {}) {
+    const adapter = directAdapter(scenario);
+    const { sessionId } = await adapter.newSession({ cwd: dir, mcpServers: [] });
+    const session = adapter.sessions.get(sessionId)!;
+    const ref = {
+      holder: sessionId,
+      itemId: "native-item",
+      requestId: "held-question",
+      body: "Original question\n\nOptions: Green | Blue",
+    };
+    session.questions.set(`${ref.holder}\0${ref.itemId}`, ref);
+    editStore((store) => {
+      store.threads[sessionId]!.requests[ref.requestId] = nativeQuestion(
+        ref.requestId,
+        sessionId,
+        "resolved",
+        "Original question",
+      );
+    });
+    const item = nativeQuestion(
+      ref.requestId,
+      sessionId,
+      "resolved",
+      "Original question",
+    ).question!;
+    return { adapter, session, ref, item };
+  }
+
+  it("accepts the exact native non-pending evidence, not a synthetic request outcome", async () => {
+    const { adapter, session, ref, item } = await directQuestionSettlement();
+    editStore((store) => {
+      const request = store.threads[session.id]!.requests[ref.requestId]!;
+      request.outcome = null;
+      // A replyId is positive evidence when present, but is not required to
+      // establish this exact active request's absence of pending items.
+      request.replyId = "native-reply";
+    });
+    const raw = await adapter.requestItems(session, ref.requestId);
+    expect(raw).toMatchObject({ state: "active", outcome: null, question: null, approval: null });
+    // Raw request_status does not echo these IDs. The CLI's exact query binds
+    // them; the observed refKey must still belong to this exact prompt turn.
+    expect(raw.threadId).toBeUndefined();
+    expect(raw.requestId).toBeUndefined();
+    expect(await adapter.settledQuestion(session, ref, item)).toBe(true);
+    editStore((store) => void delete store.threads[session.id]!.requests[ref.requestId]!.replyId);
+    expect(await adapter.settledQuestion(session, ref, item)).toBe(true);
+    expect(await adapter.settledQuestion(session, { requestId: "another-request" }, item)).toBe(
+      false,
+    );
+  });
+
+  it("handles native request refusals and literal null dismissal success", async () => {
+    const { adapter, session } = await directQuestionSettlement();
+    await expect(adapter.requestItems(session, "unknown-request")).rejects.toThrow(
+      /exited 70: .*no request unknown-request/,
+    );
+    // The real already-answered branch takes exit 70, then observes the exact
+    // request. A successful dismissal is JSON null, not a resolved Item.
+    expect(await adapter.dismiss(session)).toEqual([]);
+    expect(session.questions.size).toBe(0);
+  });
+
+  it.each(["unknown", "completed", "queued", "stopped", "canceled", "cancelled"])(
+    "does not settle a native question from an unproven request state %s",
+    async (state) => {
+      const { adapter, session, ref, item } = await directQuestionSettlement();
+      editStore((store) => {
+        const request = store.threads[session.id]!.requests[ref.requestId]!;
+        request.state = state;
+        request.outcome = null;
+        request.replyId = "must-not-make-an-unknown-state-settle";
+      });
+      expect(await adapter.settledQuestion(session, ref, item)).toBe(false);
+    },
+  );
+
+  it.each(["answered", "dismissed", "replied", "stopped"])(
+    "does not settle from a synthetic or unrelated request outcome %s",
+    async (outcome) => {
+      const { adapter, session, ref, item } = await directQuestionSettlement();
+      editStore((store) => {
+        store.threads[session.id]!.requests[ref.requestId]!.outcome = outcome;
+      });
+      expect(await adapter.settledQuestion(session, ref, item)).toBe(false);
+    },
+  );
+
+  it("does not settle a question while its exact request has another pending approval", async () => {
+    const { adapter, session, ref, item } = await directQuestionSettlement();
+    editStore((store) => {
+      const request = store.threads[session.id]!.requests[ref.requestId]!;
+      request.outcome = "answered";
+      request.replyId = "native-reply";
+      request.approval = {
+        id: "a2",
+        threadId: session.id,
+        kind: "approval",
+        state: "pending",
+        request: { id: "a2", approval: true },
+      };
+    });
+    expect(await adapter.settledQuestion(session, ref, item)).toBe(false);
+    expect(session.questions.get(`${ref.holder}\0${ref.itemId}`)).toEqual(ref);
   });
 
   it("maps sequential approvals, including deny and the documented allow-once fallback", async () => {
@@ -861,7 +1058,7 @@ describe("river-pilot-acp", () => {
   it("stops the remote turn when a permission request is cancelled", async () => {
     const c = await open({
       sends: [approval("a1")],
-      waits: [fixture(3, { state: "active", outcome: "pending" })],
+      waits: [fixture(3, { state: "active", outcome: null })],
       stopDelayMs: 100,
     });
     const { sessionId } = await c.session();
@@ -876,7 +1073,7 @@ describe("river-pilot-acp", () => {
   it("session/cancel kills the waiting CLI, awaits stop, and admits a follow-up", async () => {
     const c = await open({
       sends: [{ ...done(), delayMs: 5000 }, done("Follow-up completed")],
-      waits: [fixture(3, { state: "active", outcome: "pending" })],
+      waits: [fixture(3, { state: "active", outcome: null })],
       stopDelayMs: 150,
     });
     const { sessionId } = await c.session();
@@ -905,7 +1102,7 @@ describe("river-pilot-acp", () => {
   it("stops its threads when the ACP client disconnects without cancel", async () => {
     const c = await open({
       sends: [{ ...done(), delayMs: 5000 }],
-      waits: [fixture(3, { state: "active", outcome: "pending" })],
+      waits: [fixture(3, { state: "active", outcome: null })],
     });
     const { sessionId } = await c.session();
     const prompt = expect(c.prompt(sessionId)).rejects.toThrow(/closed/i);
@@ -942,7 +1139,7 @@ describe("river-pilot-acp", () => {
         requestId: "root-competitor",
         threadId: sessionId,
         state: "active",
-        outcome: "pending",
+        outcome: null,
         approval: {
           id: "shared-item",
           threadId: sessionId,
@@ -1636,7 +1833,7 @@ describe("river-pilot-acp", () => {
 
   it("accepts an answered-dismissal race only for the exact original request", async () => {
     const adapter = directAdapter({
-      dismissCode: 64,
+      dismissCode: 70,
       dismissStderr: "These questions have already been answered",
     });
     const { sessionId } = await adapter.newSession({ cwd: dir, mcpServers: [] });
@@ -1666,9 +1863,27 @@ describe("river-pilot-acp", () => {
     ]);
   });
 
+  it("keeps an answered-dismissal race visible when another approval is pending", async () => {
+    const { adapter, session, ref } = await directQuestionSettlement({
+      dismissCode: 70,
+      dismissStderr: "These questions have already been answered",
+    });
+    editStore((store) => {
+      store.threads[session.id]!.requests[ref.requestId]!.approval = {
+        id: "a2",
+        threadId: session.id,
+        kind: "approval",
+        state: "pending",
+        request: { id: "a2", approval: true },
+      };
+    });
+    expect(await adapter.dismiss(session)).toHaveLength(1);
+    expect(session.questions.get(`${ref.holder}\0${ref.itemId}`)).toEqual(ref);
+  });
+
   it("keeps an answered-dismissal race visible when the same id was mutated", async () => {
     const adapter = directAdapter({
-      dismissCode: 64,
+      dismissCode: 70,
       dismissStderr: "These questions have already been answered",
     });
     const { sessionId } = await adapter.newSession({ cwd: dir, mcpServers: [] });

@@ -65,6 +65,8 @@ type Scenario = {
   detailsStderr?: string;
   dismissCode?: number;
   dismissStderr?: string;
+  answerCode?: number;
+  answerStderr?: string;
   ignoreSigterm?: boolean;
   initial?: Partial<Entry>;
   store?: Store;
@@ -191,7 +193,7 @@ function advance(kind: "send" | "wait"): void {
 /** Convert convenient flat test fixtures, preserving an explicitly nested item. */
 function normalizeStatus(flat: Any, threadId: string, requestId: string): Any {
   const state = flat.state ?? "active";
-  const outcome = flat.outcome ?? (state === "completed" ? "replied" : "pending");
+  const outcome = flat.outcome ?? (state === "completed" ? "replied" : null);
   const reply = flat.reply ?? "";
   const result: Any = {
     ...flat,
@@ -251,7 +253,7 @@ function scriptItem(fixture: Step | undefined, threadId: string, requestId: stri
       ? { state: "completed", outcome: "replied" }
       : fixture.code === 1
         ? { state: "completed", outcome: "stopped" }
-        : { state: "active", outcome: "pending" };
+        : { state: "active", outcome: null };
   return normalizeStatus({ ...defaults, ...(fixture.status ?? {}) }, threadId, requestId);
 }
 function remember(item: Any): Any {
@@ -288,7 +290,7 @@ function request(threadId: string, key?: string): { item: Any; created: boolean 
   const item = normalizeStatus(
     queued
       ? { state: "queued", outcome: "queued", queue: structuredClone(e.queue[0]) }
-      : { state: "active", outcome: "pending" },
+      : { state: "active", outcome: null },
     threadId,
     id,
   );
@@ -309,7 +311,7 @@ function statusCode(item: Any): number {
     isPending(item.question) ||
     isPending(item.approval) ||
     ["paused", "queued", "waiting"].includes(item.state) ||
-    ["queued", "answered", "dismissed", "needs_human"].includes(item.outcome)
+    ["queued", "needs_human"].includes(item.outcome)
   )
     return 2;
   return 3;
@@ -357,11 +359,19 @@ function resolveItem(
           holder?.id !== id ||
           holder.threadId !== threadId ||
           holder.kind !== kind ||
-          !isPending(holder) ||
           holder.request?.id !== id ||
           holder.request?.question !== (kind === "question")
         )
           continue;
+        if (kind === "question" && holder.state === "resolved") {
+          process.stderr.write(
+            holder.request?.dismissed === true
+              ? "fake river-pilot: These questions were dismissed without an answer\n"
+              : "fake river-pilot: These questions have already been answered\n",
+          );
+          process.exit(70);
+        }
+        if (!isPending(holder)) continue;
         if (kind === "question") {
           const questions = holder.request?.questions;
           if (!Array.isArray(questions) || questions.length !== 1) {
@@ -384,9 +394,10 @@ function resolveItem(
           }
           q.answer = { selected: [choose], skipped: false };
         }
-        // Native resolution retains the Item. Only its pending state changes.
+        // Native resolution retains the Item. Only its pending state changes;
+        // the active request's outcome stays absent until the request settles.
         holder.state = "resolved";
-        item.outcome = "answered";
+        delete item.outcome;
         item.state = "active";
         owner.hold = "";
         owner.activeTurn = true;
@@ -501,8 +512,10 @@ function localRequestStatus(threadId: string, requestId: string): Any {
   const e = at(threadId);
   const item = e.requests[requestId];
   if (!item) {
+    // The daemon's request lookup fails in eval_call; the CLI maps that
+    // error frame to Refused/70, not a local argument-validation error.
     process.stderr.write(`fake river-pilot: no request ${requestId}\n`);
-    process.exit(64);
+    process.exit(70);
   }
   // Native does not return retained resolved Items here, only current pending
   // ones. It also does not echo threadId/requestId: the exact CLI query binds it.
@@ -598,7 +611,7 @@ if (args[0] === "act" && args[1] === "delete_queued") {
         if (holder.state === "resolved") {
           if (holder.request?.dismissed === true) return;
           process.stderr.write("fake river-pilot: These questions have already been answered\n");
-          process.exit(64);
+          process.exit(70);
         }
         if (!isPending(holder)) continue;
         holder.state = "resolved";
@@ -609,7 +622,7 @@ if (args[0] === "act" && args[1] === "delete_queued") {
       }
       if (!found) {
         process.stderr.write("fake river-pilot: no pending question; already answered\n");
-        process.exit(64);
+        process.exit(70);
       }
       e.hold = "";
     });
@@ -704,8 +717,13 @@ if (args[0] === "act" && args[1] === "delete_queued") {
   const id = option("--question")!;
   const choice = option("--choose");
   raw({ request: "answer", threadId: args[1], questionId: id, choose: choice });
-  resolveItem(args[1]!, "question", id, choice);
-  finish({ done: `Answered ${args[1]}` });
+  if (scenario.answerCode) {
+    process.stderr.write(scenario.answerStderr ?? "answer failed");
+    process.exitCode = scenario.answerCode;
+  } else {
+    resolveItem(args[1]!, "question", id, choice);
+    finish({ done: `Answered ${args[1]}` });
+  }
 } else if (args[0] === "thread" && args[1] === "send") {
   if (args.length < 4 || args[3] !== "-") {
     process.stderr.write("fake river-pilot: thread send requires prompt text `-` on stdin\n");

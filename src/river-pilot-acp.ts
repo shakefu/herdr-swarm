@@ -293,6 +293,14 @@ function absentThread(error: unknown): boolean {
 function questionRefKey(ref: Pick<QuestionRef, "holder" | "itemId">): string {
   return `${ref.holder}\0${ref.itemId}`;
 }
+function exactSettledQuestionEvidence(status: Json): boolean {
+  return (
+    status.state === "active" &&
+    status.outcome === null &&
+    status.question === null &&
+    status.approval === null
+  );
+}
 
 class RiverPilotCli {
   env: NodeJS.ProcessEnv;
@@ -1538,22 +1546,27 @@ export class RiverPilotAcp {
     return false;
   }
 
-  async settledQuestion(session: Session, turn: Turn, item: Json): Promise<boolean> {
+  async settledQuestion(
+    session: Session,
+    turn: Pick<Turn, "requestId" | "cancelDeadline">,
+    item: Json,
+  ): Promise<boolean> {
     const holder = this.holder(item);
     const itemId = text(item.id);
     if (!holder || !itemId) return false;
     const ref = session.questions.get(questionRefKey({ holder, itemId }));
     try {
-      if (!ref) return false;
+      // The raw response has no ID fields: the exact CLI query binds it to
+      // session.id and requestId. Only this turn's registered refKey can use
+      // its absence of retained resolved Items as non-pending evidence.
+      if (!ref || ref.requestId !== turn.requestId) return false;
       const status = await this.requestItems(session, ref.requestId, turn.cancelDeadline);
-      // The local endpoint exposes pending items only. The exact original
-      // request's answered outcome and explicit question:null permit continuing
-      // this wait; they do not prove an arbitrary same-id replacement resolved.
-      return (
-        status.question === null &&
-        status.state === "active" &&
-        ["answered", "dismissed"].includes(text(status.outcome) ?? "")
-      );
+      // The local endpoint exposes pending items only. It never emits an
+      // answered/dismissed request outcome: answering changes only the Item.
+      // Any pending replacement or unfamiliar state stays held. A nonempty
+      // replyId is likewise positive completion evidence, never a substitute
+      // for the exact request binding and empty pending-item evidence.
+      return exactSettledQuestionEvidence(status);
     } catch {
       return false;
     }
@@ -1593,11 +1606,11 @@ export class RiverPilotAcp {
         const message = (error as Error).message;
         if (/already (?:been )?answered/i.test(message)) {
           // The local daemon cannot return retained resolved items. Do not fake
-          // that evidence: explicit pending:null for this exact original request
-          // proves there is no original pending question left for us to dismiss.
+          // that evidence: this exact original request must be active with a
+          // null outcome and neither pending item before discarding its ref.
           try {
             const status = await this.requestItems(session, ref.requestId, deadline);
-            if (status.question === null) {
+            if (exactSettledQuestionEvidence(status)) {
               session.questions.delete(questionRefKey(ref));
               continue;
             }
