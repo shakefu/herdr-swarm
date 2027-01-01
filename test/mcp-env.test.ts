@@ -27,6 +27,10 @@ const NOT_THE_SERVERS = new Set([
   "HERDR_SWARM_RECHECK_MS",
   // How long a turn of the agent's own may be quiet: tests shorten it.
   "HERDR_SWARM_AGENT_QUIET_MS",
+  // river-pilot-acp is an ACP subprocess, not MCP server code.
+  "HERDR_SWARM_RIVER_PILOT_TITLE",
+  "HERDR_SWARM_RIVER_PILOT_MODEL",
+  "HERDR_SWARM_RIVER_PILOT_EFFORT",
   // `ctl`, a person's command.
   "HERDR_SWARM_TOKEN",
   // A remote wait's slice: tests shorten it.

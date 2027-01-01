@@ -214,6 +214,68 @@ Node 24.16 or later, but not 25 (26.1 and later are fine), first on
 that runs herdr-swarm (unless the first `node` on `PATH` cannot start; see
 Install).
 
+River Pilot (`river-pilot-acp`) joins through its structured CLI. Start the
+River Pilot daemon and put its CLI on `PATH`; no extra herdr-swarm executable
+is needed. After installing herdr-swarm, use:
+
+```sh
+herdr-swarm spawn river-pilot-acp --task "look at the login bug"
+herdr-swarm spawn river-pilot-acp --permissions parent --task "review this change"
+# Or pick one of River Pilot's own model ids, for example:
+herdr-swarm spawn river-pilot-acp --model river/deepseek-ai/DeepSeek-V4.1-Flash-1214
+```
+
+The adapter is the `river-pilot-acp` subcommand of the existing installed
+bundle. Each ACP session owns one River Pilot thread, created in the session's
+`cwd` without an additional git worktree. `session/new` only creates that
+thread: it sends the first task when `session/prompt` arrives. Models come
+from River Pilot's `backend models`; the defaults are the ones the thread
+creation resolves. If the model listing fails, creation still uses River
+Pilot's default model and effort. You can choose explicitly with `run|spawn
+--model` and `--effort` (the usual ACP config options).
+
+A prompt uses `thread send --wait --json`. The adapter keeps the returned
+request id and resumes `thread wait` after a CLI timeout, rather than sending
+the prompt again. Each CLI wait lasts six hours by default; cancellation
+terminates the waiting CLI **and** calls `thread stop` on the remote thread.
+A disconnecting ACP client stops its remote turns too. Approvals become ACP
+permission prompts. Allow and `allow_always` both issue a
+one-shot `approve`: there is no claim of a persistent River Pilot grant. Deny
+runs `approve --deny`. A single-selection question is sent as those exact
+River Pilot option texts, preserving leading/trailing whitespace. Free-text
+and multiple-selection questions instead emit the question and a
+`river-pilot://thread/<id>?question=<questionId>` handoff, then keep waiting:
+answer them in River Pilot itself. Every question may also choose the explicit
+“Answer in River Pilot” handoff. Cancelling a permission stops the turn.
+
+The CLI executable and arguments are configurable without a shell:
+
+| Variable | Meaning |
+| --- | --- |
+| `HERDR_SWARM_RIVER_PILOT` | Executable (default `river-pilot`); a path may contain spaces |
+| `HERDR_SWARM_RIVER_PILOT_ARGS_JSON` | JSON argv prefix, e.g. `["daemon","cli"]` on a stock macOS installation |
+| `HERDR_SWARM_RIVER_PILOT_ARGS` | Simpler whitespace-split argv prefix alternative |
+| `HERDR_SWARM_RIVER_PILOT_MODEL`, `HERDR_SWARM_RIVER_PILOT_EFFORT` | Initial selections when the caller does not give them |
+| `HERDR_SWARM_RIVER_PILOT_TITLE` | New thread title (default `herdr-swarm ACP session`) |
+| `HERDR_SWARM_RIVER_PILOT_WAIT_SECS` | Timeout for each send/wait invocation (default `21600`) |
+| `HERDR_SWARM_RIVER_PILOT_COMMAND_TIMEOUT_MS` | Timeout for other CLI calls (default `60000`) |
+
+An `agents.json` entry can override `command`, `args`, or these `env` values,
+including for a machine-local launcher. The installed bundle avoids a second
+bin, extra package, and special install step. The adapter uses only the
+structured CLI: never `chat` scraping or the daemon's internal link protocol.
+
+Limitations: no session resume/load, token streaming, or intermediate tool
+transcript. Agent text arrives as one final chunk (apart from handoff notes).
+Prompt blocks are text-only. MCP servers from ACP are not forwarded to the
+remote thread; this registry entry has `mcp: false`, so a River Pilot member
+can take and report tasks but does not get herdr-swarm's MCP tools. Use
+River Pilot's own tools for work it can do locally, or coordinate it from
+another swarm member. CLI exit 1 is reported as a failed ACP turn even when a
+cancel initiated elsewhere caused it. The CLI's request id is required after
+a timeout/handoff; without it the adapter reports the uncertain state rather
+than risking a duplicate prompt. River Pilot threads are not deleted.
+
 Hermes Agent (`hermes`, 0.19 or later, from Nous Research) speaks ACP
 itself: the registry runs `hermes acp`. Its installer puts `hermes` in
 `~/.local/bin`; pick a provider and model once with `hermes model` (or

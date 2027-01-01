@@ -81,6 +81,16 @@ export const BUILTIN: Registry = {
     install: "curl -fsSL https://mimo.xiaomi.com/install | bash",
     mcpToolTimeout: 60,
   },
+  // River Pilot owns a thread per ACP session, through its structured CLI.
+  // This subcommand lives in the installed bundle, so the stock install needs
+  // no second bin. The CLI carries MCP to the client, not to the remote thread.
+  "river-pilot-acp": {
+    name: "river-pilot-acp",
+    command: "herdr-swarm",
+    args: ["river-pilot-acp"],
+    mcp: false,
+    install: "River Pilot with its CLI on PATH, then script/install",
+  },
   // OpenClaw: `openclaw acp` relays to the OpenClaw Gateway, which must be
   // running. It refuses `session/new` with any MCP server ("ACP bridge mode
   // does not support per-session MCP servers"), so `mcp: false` suppresses all

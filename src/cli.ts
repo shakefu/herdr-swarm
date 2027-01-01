@@ -430,12 +430,18 @@ async function main(argv: string[]): Promise<number> {
   }
 }
 
-main(process.argv.slice(2)).then(
-  (code) => {
-    process.exitCode = code;
-  },
-  (err: unknown) => {
-    process.stderr.write(`error: ${errorMessage(err)}\n`);
-    process.exitCode = 1;
-  },
-);
+// ACP owns the process's stdio; bypass the ordinary commands and their setup.
+if (process.argv[2] === "river-pilot-acp") {
+  const { runRiverPilotAcp } = await import("./river-pilot-acp.ts");
+  await runRiverPilotAcp();
+} else {
+  main(process.argv.slice(2)).then(
+    (code) => {
+      process.exitCode = code;
+    },
+    (err: unknown) => {
+      process.stderr.write(`error: ${errorMessage(err)}\n`);
+      process.exitCode = 1;
+    },
+  );
+}
