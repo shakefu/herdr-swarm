@@ -95,6 +95,7 @@ type Session = {
   closed: boolean;
   cleanup?: Promise<void>;
   cleanupDeadline?: number;
+  cleanupTicket?: number;
 };
 type Creation = { key: string; children: Set<Invocation>; ready: Promise<Session> };
 
@@ -397,6 +398,16 @@ class RiverPilotCli {
     return json(result.stdout, args.join(" "));
   }
 
+  async execList(args: string[], timeout?: number, children?: Set<Invocation>): Promise<unknown[]> {
+    const result = await this.run(args, false, undefined, timeout, children).result;
+    if (result.code !== 0) {
+      throw acpError(
+        `river-pilot ${args.slice(0, 2).join(" ")} exited ${result.code ?? result.signal}: ${excerpt(result.stderr.trim() || result.stdout.trim() || "no diagnostic")}`,
+      );
+    }
+    return json(result.stdout, args.join(" "), true);
+  }
+
   /** Native act and some workflow mutations deliberately return JSON null. */
   async execNull(args: string[], timeout?: number, children?: Set<Invocation>): Promise<void> {
     const result = await this.run(args, false, undefined, timeout, children).result;
@@ -422,20 +433,27 @@ class RiverPilotCli {
   }
 }
 
-export function parseRiverPilotJson(stdout: string): Json {
+export function parseRiverPilotJson(stdout: string): unknown {
   const trimmed = stdout.trim();
-  if (trimmed.startsWith("{")) return JSON.parse(trimmed) as Json;
+  if (trimmed.startsWith("{") || trimmed.startsWith("[")) return JSON.parse(trimmed);
   // A stock launcher may print a desktop-launch line before returning JSON.
   // Accept only a complete JSON line, never terminal control output.
   for (const line of trimmed.split("\n")) {
-    if (line.trimStart().startsWith("{")) return JSON.parse(line) as Json;
+    const text = line.trimStart();
+    if (text.startsWith("{") || text.startsWith("[")) return JSON.parse(text);
   }
-  throw acpError("no JSON object in stdout");
+  throw acpError("no JSON object or array in stdout");
 }
 
-function json(stdout: string, args: string): Json {
+function json(stdout: string, args: string): Json;
+function json(stdout: string, args: string, array: true): unknown[];
+function json(stdout: string, args: string, array = false): unknown {
   try {
-    return parseRiverPilotJson(stdout);
+    const value = parseRiverPilotJson(stdout);
+    if (array ? !Array.isArray(value) : !isObject(value)) {
+      throw acpError(`expected a JSON ${array ? "array" : "object"}`);
+    }
+    return value;
   } catch (error) {
     throw acpError(
       `Invalid JSON from river-pilot ${args}: ${(error as Error).message}; ${excerpt(stdout)}`,
@@ -995,7 +1013,7 @@ export class RiverPilotAcp {
           /retired|deleted placement|no longer (?:live|active)/i.test((error as Error).message)
         ) {
           try {
-            if (!(await this.showThread(session.id, session))) {
+            if (!(await this.showThread(session.id, session, turn.cancelDeadline))) {
               this.retired.add(session.id);
               session.closed = true;
               if (session.uncertain === turn) session.uncertain = undefined;
@@ -1302,25 +1320,23 @@ export class RiverPilotAcp {
       return true;
     } catch (error) {
       if (turn.cancelled || error instanceof CancelPause) throw new CancelPause();
-      // A native refusal alone is not proof that a competing human resolved
-      // this exact approval. Prove identity and resolution from a fresh state.
+      // Local request_status has the exact request binding but does not retain
+      // resolved items. Its explicit pending:null clears only this observed
+      // item; never infer that absence from a thread-wide missing field.
       if (absentItem(error)) {
-        const state = await this.retirementState(session);
-        const resolved =
-          Array.isArray(state.requests) &&
-          state.requests.some(
-            (request) =>
-              isObject(request) &&
-              request.requestId === turn.requestId &&
-              text(request.threadId) === holder &&
-              isObject(request.approval) &&
-              text(request.approval.id) === id &&
-              text(request.approval.threadId) === holder &&
-              text(request.approval.kind) === "approval" &&
-              text(request.approval.state) === "resolved" &&
-              text(request.approval.text) === body,
-          );
-        if (resolved) return true;
+        try {
+          const status = await this.requestItems(session, turn.requestId, turn.cancelDeadline);
+          if (
+            status.approval === null &&
+            ["active", "completed", "failed", "stopped", "cancelled"].includes(
+              text(status.state) ?? "",
+            )
+          ) {
+            return true;
+          }
+        } catch {
+          // An unsuccessful or incomplete observation cannot settle the item.
+        }
       }
       throw error;
     }
@@ -1528,27 +1544,40 @@ export class RiverPilotAcp {
     if (!holder || !itemId) return false;
     const ref = session.questions.get(questionRefKey({ holder, itemId }));
     try {
-      const state = await this.retirementState(session);
-      if (!ref || !Array.isArray(state.requests)) return false;
-      return state.requests.some(
-        (request) =>
-          isObject(request) &&
-          request.requestId === ref.requestId &&
-          text(request.threadId) === turn.session.id &&
-          isObject(request.question) &&
-          text(request.question.threadId) === holder &&
-          text(request.question.id) === itemId &&
-          text(request.question.kind) === "question" &&
-          text(request.question.state) === "resolved" &&
-          !pendingItem(request.question, "question") &&
-          this.questionHandoffBody(request.question, questionParts(request.question)) === ref.body,
+      if (!ref) return false;
+      const status = await this.requestItems(session, ref.requestId, turn.cancelDeadline);
+      // The local endpoint exposes pending items only. The exact original
+      // request's answered outcome and explicit question:null permit continuing
+      // this wait; they do not prove an arbitrary same-id replacement resolved.
+      return (
+        status.question === null &&
+        status.state === "active" &&
+        ["answered", "dismissed"].includes(text(status.outcome) ?? "")
       );
     } catch {
       return false;
     }
   }
 
-  async dismiss(session: Session): Promise<string[]> {
+  async requestItems(session: Session, requestId: string, deadline?: number): Promise<Json> {
+    // This form binds the response to the absolute root and exact request in
+    // the command. Unlike raw `call`, native validates these CLI field names.
+    const status = await this.cli.exec(
+      ["backend", "request_status", `threadId=${session.id}`, `requestId=${requestId}`, "--json"],
+      this.commandBudget(session, STOP_TIMEOUT_MS, deadline),
+      session.children,
+    );
+    if (
+      !text(status.state) ||
+      (status.question !== null && !isObject(status.question)) ||
+      (status.approval !== null && !isObject(status.approval))
+    ) {
+      throw acpError(`request_status for ${requestId} omitted its state or pending item evidence`);
+    }
+    return status;
+  }
+
+  async dismiss(session: Session, deadline?: number): Promise<string[]> {
     const failures: string[] = [];
     for (const ref of session.questions.values()) {
       // Never dismiss a delegated holder's unresolved question. Native safety
@@ -1557,33 +1586,18 @@ export class RiverPilotAcp {
       try {
         await this.cli.execNull(
           ["workflow", "dismiss_question", "--thread", ref.holder, `id=${ref.itemId}`, "--json"],
-          this.commandBudget(session),
+          this.commandBudget(session, STOP_TIMEOUT_MS, deadline),
           session.children,
         );
       } catch (error) {
         const message = (error as Error).message;
         if (/already (?:been )?answered/i.test(message)) {
-          // An answered item is safe only when fresh evidence identifies the
-          // exact unchanged item. A same-id replacement must fail closed.
+          // The local daemon cannot return retained resolved items. Do not fake
+          // that evidence: explicit pending:null for this exact original request
+          // proves there is no original pending question left for us to dismiss.
           try {
-            const state = await this.retirementState(session);
-            const requests = Array.isArray(state.requests) ? state.requests : [];
-            if (
-              requests.some(
-                (request) =>
-                  isObject(request) &&
-                  request.requestId === ref.requestId &&
-                  text(request.threadId) === ref.holder &&
-                  isObject(request.question) &&
-                  text(request.question.id) === ref.itemId &&
-                  text(request.question.threadId) === ref.holder &&
-                  text(request.question.kind) === "question" &&
-                  text(request.question.state) === "resolved" &&
-                  !pendingItem(request.question, "question") &&
-                  this.questionHandoffBody(request.question, questionParts(request.question)) ===
-                    ref.body,
-              )
-            ) {
+            const status = await this.requestItems(session, ref.requestId, deadline);
+            if (status.question === null) {
               session.questions.delete(questionRefKey(ref));
               continue;
             }
@@ -1600,7 +1614,7 @@ export class RiverPilotAcp {
     return failures;
   }
 
-  retirementBlock(thread: Json, id: string): string | undefined {
+  retirementBlock(thread: Json, id: string, parent?: string): string | undefined {
     if (text(thread.id) !== id) return "the show response named another thread";
     if (text(thread.placement) !== "active") return "placement is not active";
     // Native Status::busy is running | waiting | delegating. In particular,
@@ -1609,85 +1623,125 @@ export class RiverPilotAcp {
       return `unfamiliar or busy status ${String(thread.status)}`;
     }
     if (thread.activeTurn !== false) return "activeTurn is not explicitly false";
-    // Native sidebar exposes a numeric count, even when empty. Never infer an
-    // empty queue from activeTurn, status, or a missing queued field.
+    // Both counts are present in native sidebar entries, including when zero.
     if (thread.queued !== 0) return "queued is not explicitly empty";
-    // A paused queue with zero entries can retire. Missing means false in the
-    // native sidebar; every other non-boolean value fails closed.
+    if (thread.runningTools !== 0) return "runningTools is not explicitly empty";
+    if (thread.parent !== (parent ?? null)) return "parent is missing or names unexpected work";
+    // Missing means false in the real sidebar. Other unfamiliar values hold.
     if (thread.queuePaused !== undefined && typeof thread.queuePaused !== "boolean") {
       return "queuePaused has an unfamiliar state";
     }
     for (const key of ["pendingQuestion", "pendingApproval"]) {
-      // These fields are omitted or null when nothing is pending. Do not trust
-      // only object-shaped evidence: an unfamiliar non-null value is a hold.
       if (thread[key] !== undefined && thread[key] !== null) return `${key} is still pending`;
     }
-    // `parent` is real native sidebar evidence of delegation. Retiring a
-    // finished child may be legitimate, but this projection cannot prove that;
-    // native may_retire remains the last authority for outgoing child work.
+    for (const key of ["inboxPending", "delegate", "waiting"]) {
+      // Inbox counts are numeric; the other two fields are booleans. Absent,
+      // false and numeric zero all mean no outstanding local sidebar work.
+      if (thread[key] !== undefined && thread[key] !== false && thread[key] !== 0) {
+        return `${key} is not explicitly clear`;
+      }
+    }
+    return undefined;
+  }
+
+  retirementGraphBlock(evidence: Json, id: string): string | undefined {
+    // A local CLI actor cannot use read_thread(view=state): that gated agent
+    // read requires a trusted peer connection. Use only accessible evidence,
+    // and do not invent incomingRequests/pendingAnswers projections for it.
+    if (!isObject(evidence.thread)) return "raw thread evidence is missing";
+    const thread = evidence.thread;
+    if (text(thread.id) !== id) return "raw evidence named another thread";
+    if (thread.activeTurn !== false) return "raw evidence has an active turn";
+    // Thread.parent has no skip_serializing_if: native omits null at rest.
+    // Require the matching sidebar root below to corroborate parent: null.
     if (thread.parent !== undefined && thread.parent !== null) {
-      return "the thread is visibly delegated or its parent is unknown";
+      return "raw evidence has a parent";
     }
-    return undefined;
-  }
-
-  retirementGraphBlock(state: Json, id: string): string | undefined {
-    // `thread show` is a sidebar summary. The full native state projection is
-    // independent evidence about this root's noncompleted requests, direct
-    // children and outgoing peer work; a quiet sidebar alone cannot prove them.
-    if (text(state.threadId) !== id) return "the state response named another root thread";
-    if (text(state.placement) !== "active") return "state placement is not active";
-    if (!["idle", "failed", "killed", "disconnected"].includes(text(state.status) ?? "")) {
-      return `state has unfamiliar or busy status ${String(state.status)}`;
+    if (thread.placement !== "active") return "raw evidence is not active";
+    if (!["idle", "failed", "killed", "disconnected"].includes(text(thread.status) ?? "")) {
+      return "raw evidence has an unfamiliar or busy status";
     }
-    if (state.activeTurn !== false) return "state activeTurn is not explicitly false";
-    if (state.parent !== null) return "state has a parent or omitted parent evidence";
-    if (state.queuePaused !== undefined && typeof state.queuePaused !== "boolean") {
-      return "state queuePaused has an unfamiliar value";
+    // Native serde omits a false delegate and an empty runningTools vector.
+    if (thread.delegate !== undefined && thread.delegate !== false) {
+      return "raw evidence has delegate enabled or an unknown delegate value";
     }
-    if (state.blockedOnQuestion !== false)
-      return "state does not explicitly clear blockedOnQuestion";
-    if (state.pendingQuestion !== null) return "state still has a pending question";
-    if (state.unresolvedWork !== false) return "state has unresolved children or outgoing work";
-    // Native exposes requests and outgoingRequests here, but has no
-    // incomingRequests field. Do not require a fabricated graph projection.
-    for (const key of ["queued", "requests", "outgoingRequests", "pendingAnswers", "peerInbox"]) {
-      if (!Array.isArray(state[key]) || state[key].length !== 0)
-        return `${key} is not explicitly empty`;
+    const delegation = thread.delegation;
+    if (
+      delegation !== null &&
+      delegation !== "finished" &&
+      !(isObject(delegation) && delegation.state === "finished")
+    ) {
+      return "raw evidence has unfinished or unknown delegation";
     }
-    if (!Array.isArray(state.children)) return "state children evidence is missing";
+    if (
+      thread.runningTools !== undefined &&
+      (!Array.isArray(thread.runningTools) || thread.runningTools.length !== 0)
+    ) {
+      return "raw evidence has running tools or an unknown runningTools value";
+    }
+    for (const key of ["outstandingRequests", "threads"]) {
+      if (!Array.isArray(evidence[key])) return `${key} evidence is missing`;
+    }
+    for (const value of evidence.outstandingRequests as unknown[]) {
+      if (!isObject(value)) return "malformed outstanding request evidence";
+      const callee = text(value.threadId);
+      const caller = text(value.callerId);
+      // Native includes only noncompleted thread-to-thread requests here and
+      // exposes both ids. Do not drop unknown records on a partial read.
+      if (!callee || !caller || !text(value.id) || !text(value.state)) {
+        return "outstanding request evidence omitted its exact identity or state";
+      }
+      if (callee === id || caller === id) {
+        return `outstanding request ${String(value.id)} names this root`;
+      }
+    }
     const children = new Set<string>();
-    for (const value of state.children) {
-      if (!isObject(value)) return "state contains malformed child evidence";
-      const child = text(value.threadId);
-      if (!child || children.has(child) || value.parent !== id) {
-        return "state contains an unknown or duplicate child";
+    let root = false;
+    for (const value of evidence.threads as unknown[]) {
+      if (!isObject(value)) return "malformed thread-list evidence";
+      const child = text(value.id);
+      if (!child) return "thread-list evidence omitted an id";
+      if (child === id) {
+        if (root) return "thread-list evidence duplicated the root";
+        root = true;
+        const blocked = this.retirementBlock(value, id);
+        if (blocked) return `thread-list root: ${blocked}`;
       }
+      if (value.parent !== id) continue;
+      if (children.has(child)) return "thread-list evidence contains a duplicate child";
       children.add(child);
-      // Independent (null) children do not block native may_retire. A delegated
-      // child must be finished; working/result_ready are never treated as idle.
-      if (
-        value.delegation !== undefined &&
-        value.delegation !== null &&
-        value.delegation !== "finished"
-      ) {
-        return `child ${child} has unfinished or unfamiliar delegation`;
-      }
+      const blocked = this.retirementBlock(value, child, id);
+      if (blocked) return `child ${child}: ${blocked}`;
+      // Sidebar entries do not claim delegation is finished. Retired children
+      // are absent too; native may_retire remains the final authority for both.
     }
+    if (!root) return "thread-list evidence omitted the root";
     return undefined;
   }
 
-  async retirementState(session: Session): Promise<Json> {
-    return this.cli.call(
-      {
-        request: "workflow",
-        threadId: session.id,
-        operation: "details",
-        input: { id: session.id, view: "state", agentRead: true },
-      },
-      this.commandBudget(session),
-      session.children,
-    );
+  async retirementGraph(session: Session, deadline?: number): Promise<Json> {
+    // These independent local reads share the same absolute deadline. Starting
+    // them together avoids spending an ordinary close's budget on three serial
+    // CLI startups. The caller fences the combined snapshot, and native move
+    // remains the final authority for changes between any of the reads.
+    const [views, details, threads] = await Promise.all([
+      this.cli.call(
+        { request: "views" },
+        this.commandBudget(session, STOP_TIMEOUT_MS, deadline),
+        session.children,
+      ),
+      this.cli.exec(
+        ["workflow", "details", "--thread", session.id, `id=${session.id}`, "--json"],
+        this.commandBudget(session, STOP_TIMEOUT_MS, deadline),
+        session.children,
+      ),
+      this.cli.execList(
+        ["thread", "list", "--json"],
+        this.commandBudget(session, STOP_TIMEOUT_MS, deadline),
+        session.children,
+      ),
+    ]);
+    return { thread: details.thread, threads, outstandingRequests: views.outstandingRequests };
   }
 
   async bounded<T>(work: Promise<T>, ms: number, label: string): Promise<T> {
@@ -1704,10 +1758,10 @@ export class RiverPilotAcp {
     }
   }
 
-  async showThread(id: string, session: Session): Promise<Json | undefined> {
+  async showThread(id: string, session: Session, deadline?: number): Promise<Json | undefined> {
     const result = await this.cli.exec(
       ["thread", "show", id, "--json"],
-      this.commandBudget(session),
+      this.commandBudget(session, STOP_TIMEOUT_MS, deadline),
       session.children,
     );
     // Native show omits retired threads from its sidebar entry while retaining
@@ -1775,6 +1829,12 @@ export class RiverPilotAcp {
     session.closed = true;
     session.cleanupDeadline ??= Math.min(Date.now() + budget, this.closingDeadline ?? Infinity);
     const deadline = session.cleanupDeadline;
+    const ticket = (session.cleanupTicket = (session.cleanupTicket ?? 0) + 1);
+    const current = () => {
+      if (session.cleanupTicket !== ticket || Date.now() >= deadline) {
+        throw acpError(`retirement for ${session.id} exceeded or lost its attempt deadline`);
+      }
+    };
     const manual = `river-pilot thread move ${session.id} retired --json`;
     if (this.retired.has(session.id)) return;
     // Unblock an outstanding local permission request without authorizing a
@@ -1796,12 +1856,15 @@ export class RiverPilotAcp {
             this.commandBudget(session, CHILD_KILL_MS, deadline),
           );
           await session.exclusive;
-          const failures = await this.dismiss(session);
+          current();
+          const failures = await this.dismiss(session, deadline);
+          current();
           if (failures.length) throw acpError(failures.join("; "));
           for (let attempt = 0; ; attempt++) {
             let thread: Json | undefined;
             try {
-              thread = await this.showThread(session.id, session);
+              thread = await this.showThread(session.id, session, deadline);
+              current();
               if (!thread) {
                 this.retired.add(session.id);
                 session.closed = true;
@@ -1809,16 +1872,20 @@ export class RiverPilotAcp {
               }
               const blocked = this.retirementBlock(thread, session.id);
               if (blocked) throw acpError(`left visible: ${blocked}`);
-              const state = await this.retirementState(session);
-              const graphBlocked = this.retirementGraphBlock(state, session.id);
+              const evidence = await this.retirementGraph(session, deadline);
+              current();
+              const graphBlocked = this.retirementGraphBlock(evidence, session.id);
               if (graphBlocked) throw acpError(`left visible: ${graphBlocked}`);
-              // Fresh sidebar and full-state evidence precede every side effect,
-              // including retries. Native may_retire remains the final guard.
+              // Fresh local evidence precedes every side effect, including
+              // retries. The attempt deadline must still be current both before
+              // the mutation and before accepting its (possibly late) response.
+              current();
               await this.cli.exec(
                 ["thread", "move", session.id, "retired", "--json"],
-                this.commandBudget(session),
+                this.commandBudget(session, STOP_TIMEOUT_MS, deadline),
                 session.children,
               );
+              current();
               this.retired.add(session.id);
               session.closed = true;
               return;
@@ -1831,7 +1898,8 @@ export class RiverPilotAcp {
                 /retired|deleted placement|no longer (?:live|active)/i.test(message)
               ) {
                 try {
-                  if (!(await this.showThread(session.id, session))) {
+                  if (!(await this.showThread(session.id, session, deadline))) {
+                    current();
                     this.retired.add(session.id);
                     session.closed = true;
                     return;
@@ -1848,7 +1916,7 @@ export class RiverPilotAcp {
               ) {
                 throw error;
               }
-              await sleep(Math.min(150, this.commandBudget(session)));
+              await sleep(Math.min(150, this.commandBudget(session, STOP_TIMEOUT_MS, deadline)));
             }
           }
         })(),
@@ -1870,7 +1938,9 @@ export class RiverPilotAcp {
         this.reapChildren(session.children, grace),
         this.reapChildren(turn?.children ?? [], grace),
       ]);
-      session.cleanupDeadline = undefined;
+      // A late response retains this attempt's captured deadline in every
+      // helper. Do not let its finally clear a later attempt's budget either.
+      if (session.cleanupTicket === ticket) session.cleanupDeadline = undefined;
     }
   }
 

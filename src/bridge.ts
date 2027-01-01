@@ -1640,6 +1640,9 @@ export class Bridge {
     if (this.closing) return;
     this.beginClose();
     const deadline = this.closeDeadline;
+    // endChild has three minimum 200 ms waits. Keep all of them inside the
+    // grace even when cancelling consumes its full allowance.
+    const minimumReapMs = 600;
     try {
       await withTimeout(this.cancel(), 500);
     } catch {
@@ -1650,16 +1653,16 @@ export class Bridge {
         await withTimeout(
           this.conn.agent.request(methods.agent.session.close, { sessionId: this.sessionId }),
           // A supported close may inspect and stop a native turn before its
-          // retirement checks. Preserve time for cancel and reaping within
-          // CLOSE_GRACE_MS; adapters without close never use this allowance.
-          2200,
+          // retirement checks. Charge the cancel already spent against the
+          // same CLOSE_GRACE_MS deadline; unsupported close skips this call.
+          Math.min(2200, Math.max(0, deadline - Date.now() - minimumReapMs)),
         );
       } catch {
         /* the agent may already be gone */
       }
     }
     this.conn?.close();
-    await this.endChild(Math.max(500, deadline - Date.now()));
+    await this.endChild(Math.max(minimumReapMs, deadline - Date.now()));
     await this.finish(0, reason);
   }
 
