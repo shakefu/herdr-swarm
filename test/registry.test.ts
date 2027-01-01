@@ -160,6 +160,22 @@ describe("registry", () => {
     }
   });
 
+  it("uses the supplied HOME for the login-session fallback, not the ambient home", () => {
+    const home = mkdtempSync(path.join(os.tmpdir(), "herdr-swarm-covered-home-"));
+    try {
+      const bin = path.join(home, ".local", "bin");
+      mkdirSync(bin, { recursive: true });
+      const name = `river-pilot-test-${path.basename(home)}`;
+      const executable = path.join(bin, name);
+      writeFileSync(executable, "#!/bin/sh\n", { mode: 0o755 });
+      const env = { HOME: home, PATH: "/nonexistent" };
+      expect(fallbackDirs(env)).toContain(bin);
+      expect(findCommand(name, env)).toBe(executable);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
   it("lists an entry's env by name only, and finds its command on the entry's own PATH", () => {
     const dir = mkdtempSync(path.join(os.tmpdir(), "herdr-swarm-listing-"));
     const saved = process.env.HERDR_SWARM_CONFIG;
