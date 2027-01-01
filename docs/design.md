@@ -97,8 +97,12 @@ the trusted-peer-only `read_thread(view="state")`. It instead checks fresh
 sidebar entries, raw `workflow details`, local `views` outstanding requests,
 and `thread list` children before `thread move <id> retired`. Exact-request
 `backend request_status` exposes pending items, not retained resolved Items;
-its explicit null is not promoted to a fabricated full-state graph. A timeout,
-refusal or unfamiliar state
+its explicit null is not promoted to a fabricated full-state graph. For an
+already-answered question race, only the exact request's `state:"active"`,
+`outcome:null`, `question:null` and `approval:null` permit continuing; native
+does not write `answered` or `dismissed` request outcomes. Any other outcome or
+state, and a still-pending or malformed result, stays held.
+A timeout, refusal or unfamiliar state
 retains the local session and visible native thread for retry or manual
 cleanup. Retirement never requests `deleted` placement. Native may itself
 discard a closable empty thread with no saved content during the move; saved

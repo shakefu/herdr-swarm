@@ -22,7 +22,7 @@
   draft, for the `command` tests.
 - `fake-river-pilot.ts`: a files-only fake River Pilot CLI with persistent
   keyed requests, native nested pending/resolved items, holder ids, queue
-  deletion/stop, dismissal, local sidebar/serde-shaped raw details, request
+  deletion/stop, answers/dismissal, local sidebar/serde-shaped raw details, request
   views, retired placement and signal logs. It rejects peer-only agent reads
   for the local CLI. Its scenario scripts model discovery, create, config,
   delayed send/wait/stop/close/native-details, native failures and graph state.
