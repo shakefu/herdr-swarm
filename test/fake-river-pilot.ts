@@ -85,10 +85,17 @@ if (args[0] === "call") {
       },
     );
   } else if (call.request === "workflow" && call.operation === "create") {
-    if (scenario.create) done(scenario.create);
+    // Match session::Request's rename_all_fields = "camelCase". Do not let
+    // this fake normalize the snake_case spelling the real daemon rejects.
+    if ("thread_id" in call || typeof call.threadId !== "string" || !call.threadId) {
+      process.stderr.write(
+        "fake river-pilot: malformed workflow create: threadId is required (camelCase, not thread_id)\n",
+      );
+      process.exitCode = 64;
+    } else if (scenario.create) done(scenario.create);
     else
       done({
-        id: call.thread_id,
+        id: call.threadId,
         cwd: call.input.cwd,
         title: call.input.title,
         model: call.input.model ?? "river/test/model-1",

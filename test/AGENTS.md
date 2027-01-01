@@ -22,8 +22,10 @@
   draft, for the `command` tests.
 - `fake-river-pilot.ts`: a files-only fake River Pilot CLI. Its sandbox
   scenario scripts `call`, model listing, create, send/wait, answer, approve
-  and stop; argv and signal logs assert routing and cancellation. Short-lived
-  invocations advance their cursors in the sandbox, never a real daemon.
+  and stop; argv and signal logs assert routing and cancellation. Workflow
+  create rejects the wrong wire spelling `thread_id` and requires `threadId`.
+  Short-lived invocations advance their cursors in the sandbox, never a real
+  daemon.
 - `river-pilot-acp.test.ts`: the real CLI subcommand under an ACP client:
   idle thread creation in cwd, text replies and one-chunk updates, dynamic
   config selections and updates, timeouts resumed by request id, failure
