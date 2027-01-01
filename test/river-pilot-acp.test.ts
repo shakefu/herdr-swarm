@@ -1440,11 +1440,11 @@ describe("river-pilot-acp", () => {
     },
     {
       name: "outgoing work",
-      state: { incomingRequests: [], outgoingRequests: [{ requestId: "still-open" }] },
+      state: { outgoingRequests: [{ requestId: "still-open" }] },
     },
     {
       name: "open request",
-      state: { incomingRequests: [], requests: [{ requestId: "still-open", state: "active" }] },
+      state: { requests: [{ requestId: "still-open", state: "active" }] },
     },
   ])("does not infer retirement from a quiet sidebar with $name", async ({ state }) => {
     const c = await open({ initial: { state } });

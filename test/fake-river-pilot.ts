@@ -474,7 +474,7 @@ function fullState(threadId: string): Any {
     peerInbox: [],
     pendingAnswers: [],
     children: [],
-    incomingRequests: [],
+    // Native state exposes requests and outgoingRequests, not incomingRequests.
     outgoingRequests: [],
     needsHuman: [],
     resolvedNeeds: [],
@@ -532,6 +532,12 @@ if (args[0] === "act" && args[1] === "delete_queued") {
   if (result.sending) {
     process.stderr.write("fake river-pilot: request is already being sent\n");
     process.exit(70);
+  }
+  if (!result.removed) {
+    // Native Store::queued_message uses this exact error for a request whose
+    // queue row is already gone (including completed and active requests).
+    process.stderr.write("fake river-pilot: This message is no longer queued\n");
+    process.exit(64);
   }
   // Native Action outcomes are JSON null, not an object describing the deletion.
   finish(null);

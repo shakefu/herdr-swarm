@@ -92,10 +92,12 @@ proved; it does not dismiss delegated or foreign work. Fresh sidebar and full
 state projections must both clear queue, pending work and graph obligations
 before `thread move <id> retired`. A timeout, refusal or unfamiliar state
 retains the local session and visible native thread for retry or manual
-cleanup. A lost create response is conservatively rolled back by both its
-requested root id and any returned id, never by deleting the thread. The
-adapter has no session resume, streamed tokens or incremental native tool
-transcript.
+cleanup. Retirement never requests `deleted` placement. Native may itself
+discard a closable empty thread with no saved content during the move; saved
+conversation content is retired, not deleted by the adapter. A lost create
+response is conservatively rolled back by both its requested root id and any
+returned id. The adapter has no session resume, streamed tokens or incremental
+native tool transcript.
 
 ## Permissions
 
