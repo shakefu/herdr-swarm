@@ -32,8 +32,9 @@
 - `river-pilot-acp.test.ts`: the real CLI subcommand under an ACP client:
   idle thread creation, text replies, model effort, keyed retry, full-form and
   malformed-item handoffs, holder collisions, queued foreign work, discrete
-  permissions, cancellation races/fences, failed native mutations, pre-spawn
-  prompt recovery, retirement evidence, close/shutdown races and signals,
+  permissions, cancellation races/fences, failed native mutations, malformed
+  terminal identities, pre-spawn prompt recovery and its retry guidance,
+  retirement evidence, close/shutdown races and signals,
   including real broken pipes.
   `HERDR_SWARM_TEST_BUNDLE=1` checks the bundle.
 - `river-pilot-bridge.test.ts`: the real River Pilot adapter under the real

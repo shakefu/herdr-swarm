@@ -20,6 +20,7 @@ import {
   methods,
   ndJsonStream,
   PROTOCOL_VERSION,
+  type AgentContext,
   type ClientConnection,
   type InitializeResponse,
   type NewSessionResponse,
@@ -709,13 +710,99 @@ describe("river-pilot-acp", () => {
     const { sessionId } = await c.session();
     unlinkSync(executable);
     try {
-      await expect(c.prompt(sessionId)).rejects.toThrow(/River Pilot CLI .* was not found/);
+      const error = await c.prompt(sessionId).catch((error: unknown) => error as Error);
+      if (!(error instanceof Error))
+        throw new Error("the missing CLI prompt unexpectedly resolved");
+      expect(error.message).toMatch(/River Pilot CLI .* was not found/);
+      expect(error.message).toContain("restore the River Pilot CLI");
+      expect(error.message).toContain("retry the prompt in this session");
+      expect(error.message).not.toContain("thread wait");
+      expect(error.message).not.toContain("may still be running");
+      expect(stdinPrompts()).toEqual([]);
       symlinkSync(process.execPath, executable);
       expect(await c.prompt(sessionId)).toEqual({ stopReason: "end_turn" });
       expect(c.texts()).toBe("fake reply");
       expect(calls().filter((c) => c[0] === "thread" && c[1] === "send")).toHaveLength(1);
     } finally {
       if (!existsSync(executable)) symlinkSync(process.execPath, executable);
+    }
+  });
+
+  it.each([
+    {
+      label: "both IDs",
+      code: 0,
+      status: { state: "completed", outcome: "replied", reply: "must not be published" },
+    },
+    {
+      label: "both IDs on a nonzero exit",
+      code: 1,
+      status: { state: "completed", outcome: "failed" },
+    },
+    {
+      label: "the request ID",
+      code: 0,
+      status: { state: "completed", outcome: "replied", reply: "must not be published" },
+      root: true,
+    },
+  ])("does not trust terminal status without $label", async ({ code, status, root }) => {
+    const adapter = directAdapter({
+      sends: [{ code: 1, status: { state: "active", outcome: null } }],
+    });
+    const published: string[] = [];
+    const client = {
+      notify: async (_method: string, notification: SessionNotification) => {
+        if (
+          notification.update.sessionUpdate === "agent_message_chunk" &&
+          notification.update.content.type === "text"
+        )
+          published.push(notification.update.content.text);
+      },
+    } as unknown as AgentContext;
+    const { sessionId } = await adapter.newSession({ cwd: dir, mcpServers: [] });
+    const session = adapter.session(sessionId);
+    const run = adapter.cli.run.bind(adapter.cli);
+    let firstSend = true;
+    adapter.cli.run = (args, pid, input, timeout, children) => {
+      const invocation = run(args, pid, input, timeout, children);
+      if (firstSend && args[0] === "thread" && args[1] === "send") {
+        firstSend = false;
+        return {
+          ...invocation,
+          result: invocation.result.then((result) => ({
+            ...result,
+            code,
+            stdout: JSON.stringify({ ...status, ...(root ? { threadId: session.id } : {}) }),
+          })),
+        };
+      }
+      return invocation;
+    };
+    try {
+      await expect(
+        adapter.prompt(client, {
+          sessionId: session.id,
+          prompt: [{ type: "text", text: "do not release this request" }],
+        }),
+      ).rejects.toThrow(/prove this (?:root|exact)/);
+      expect(published).toEqual([]);
+      await expect(
+        adapter.prompt(client, {
+          sessionId: session.id,
+          prompt: [{ type: "text", text: "do not queue behind this request" }],
+        }),
+      ).rejects.toThrow(/previous River Pilot request .* may still be active/);
+      expect(calls().filter((call) => call[0] === "thread" && call[1] === "send")).toHaveLength(1);
+      await adapter.stop(session);
+      expect(
+        await adapter.prompt(client, {
+          sessionId: session.id,
+          prompt: [{ type: "text", text: "recovered" }],
+        }),
+      ).toEqual({ stopReason: "end_turn" });
+      expect(published).toEqual(["fake reply"]);
+    } finally {
+      await adapter.shutdown();
     }
   });
 
