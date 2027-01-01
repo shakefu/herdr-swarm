@@ -2,6 +2,14 @@
 All notable changes to this project will be documented in this file. See [conventional commits](https://www.conventionalcommits.org/) for commit guidelines.
 
 - - -
+## v0.3.2 - 2027-01-01
+#### Bug Fixes
+- (**shepherd**) preserve idle transitions and wake waits across transports - (694b384) - Jacob Alheid
+- (**shepherd**) prevent wait stalls on idle transitions and silent waits - (6348dff) - Jacob Alheid
+- (**swarm**) omit waitingOn when a caller message settles a wait - (14719fe) - Jacob Alheid
+
+- - -
+
 ## v0.3.1 - 2027-01-01
 #### Bug Fixes
 - (**river-pilot**) honor native question resolution - (4358ae0) - Jacob Alheid
