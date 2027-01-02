@@ -1,7 +1,7 @@
 /**
  * A fake herdr-core for tests: an in-process core that owns child processes
- * and answers the `hc` subcommands the swarm code uses, plus a CLI mode that
- * the `hc` shim on `binDir` runs (`node test/fake-hc.ts cli <args>`). The
+ * and answers the `hc` subcommands the swarm code uses, plus a plain-JS CLI
+ * (`hc-cli.mjs`) that the `hc` shim on `binDir` runs (`node .../hc-cli.mjs <args>`). The
  * shim carries the core's socket path in `FAKE_HC_SOCKET` and, for a program
  * running "on a machine", that machine's name in `FAKE_HC_MACHINE`. Shapes
  * mimic hc 0.1.18 (the event stream: 0.1.19) so `src/` never special-cases
@@ -1321,12 +1321,10 @@ export async function startFakeHc(
     writeFileSync(path.join(binDir, file), `#!/bin/sh\n${body}\n`);
     chmodSync(path.join(binDir, file), 0o755);
   };
-  const self = fileURLToPath(import.meta.url);
-  shim("hc", `FAKE_HC_SOCKET="${socketPath}" exec "${process.execPath}" "${self}" cli "$@"`);
-  shim(
-    "hc-only/hc",
-    `FAKE_HC_SOCKET="${socketPath}" exec "${process.execPath}" "${self}" cli "$@"`,
-  );
+  const hcCli = path.join(binDir, "hc-cli.mjs");
+  writeFileSync(hcCli, HC_CLI_MJS);
+  shim("hc", `FAKE_HC_SOCKET="${socketPath}" exec "${process.execPath}" "${hcCli}" "$@"`);
+  shim("hc-only/hc", `FAKE_HC_SOCKET="${socketPath}" exec "${process.execPath}" "${hcCli}" "$@"`);
   shim(
     "herdr-swarm",
     `exec "${process.execPath}" "${
@@ -1470,68 +1468,60 @@ export async function startFakeHc(
   };
 }
 
-// ---- CLI mode: `node test/fake-hc.ts cli <args>` from the hc shim -------------------
+// ---- CLI shim script (`binDir/hc-cli.mjs`, plain JS to skip TS stripping per call) ---
 
-async function cliMain(): Promise<void> {
-  const socketPath = process.env.FAKE_HC_SOCKET ?? process.env.HC_TERMINAL_SOCKET;
-  if (!socketPath) {
-    process.stderr.write('{"error":{"kind":"fake","message":"FAKE_HC_SOCKET unset","hint":""}}\n');
-    process.exit(2);
-  }
-  const args = process.argv.slice(3);
-  let stdin: string | undefined;
-  if (args[0] === "file" && args.includes("write")) {
-    try {
-      stdin = readFileSync(0, "utf8");
-    } catch {
-      stdin = "";
-    }
-  }
-  const req = {
-    args,
-    caller: process.env.HC_TERMINAL_ID,
-    cwd: process.cwd(),
-    machine: process.env.FAKE_HC_MACHINE ?? "",
-    ...(stdin !== undefined ? { stdin } : {}),
-  };
-  const socket = net.connect(socketPath);
-  socket.setEncoding("utf8");
-  let buffer = "";
-  let result: CliResult | undefined;
-  // One JSON object per line: `{"out": line}` for a line to print now (`events`), and
-  // last the result.
-  socket.on("data", (chunk: string) => {
-    buffer += chunk;
-    let nl: number;
-    while ((nl = buffer.indexOf("\n")) >= 0) {
-      const line = buffer.slice(0, nl);
-      buffer = buffer.slice(nl + 1);
-      if (!line.trim()) continue;
-      const msg = JSON.parse(line) as CliResult | { out: string };
-      if ("out" in msg) process.stdout.write(`${msg.out}\n`);
-      else result = msg;
-    }
-  });
-  // Whoever read the stream closed it.
-  process.stdout.on("error", () => process.exit(0));
-  socket.on("error", (err) => {
-    process.stderr.write(
-      `{"error":{"kind":"fake","message":${JSON.stringify(err.message)},"hint":""}}\n`,
-    );
-    process.exit(2);
-  });
-  socket.on("close", () => {
-    const res = result ?? { stdout: "", stderr: "", code: 2 };
-    process.stdout.write(res.stdout);
-    process.stderr.write(res.stderr);
-    process.exitCode = res.code;
-  });
-  socket.write(`${JSON.stringify(req)}\n`);
-}
+const HC_CLI_MJS = `import { readFileSync } from "node:fs";
+import net from "node:net";
 
-if (
-  process.argv[2] === "cli" &&
-  path.resolve(process.argv[1] ?? "") === fileURLToPath(import.meta.url)
-) {
-  void cliMain();
+const socketPath = process.env.FAKE_HC_SOCKET ?? process.env.HC_TERMINAL_SOCKET;
+if (!socketPath) {
+  process.stderr.write('{"error":{"kind":"fake","message":"FAKE_HC_SOCKET unset","hint":""}}\\n');
+  process.exit(2);
 }
+const args = process.argv.slice(2);
+let stdin;
+if (args[0] === "file" && args.includes("write")) {
+  try {
+    stdin = readFileSync(0, "utf8");
+  } catch {
+    stdin = "";
+  }
+}
+const req = {
+  args,
+  caller: process.env.HC_TERMINAL_ID,
+  cwd: process.cwd(),
+  machine: process.env.FAKE_HC_MACHINE ?? "",
+  ...(stdin !== undefined ? { stdin } : {}),
+};
+const socket = net.connect(socketPath);
+socket.setEncoding("utf8");
+let buffer = "";
+let result;
+socket.on("data", (chunk) => {
+  buffer += chunk;
+  let nl;
+  while ((nl = buffer.indexOf("\\n")) >= 0) {
+    const line = buffer.slice(0, nl);
+    buffer = buffer.slice(nl + 1);
+    if (!line.trim()) continue;
+    const msg = JSON.parse(line);
+    if ("out" in msg) process.stdout.write(\`\${msg.out}\\n\`);
+    else result = msg;
+  }
+});
+process.stdout.on("error", () => process.exit(0));
+socket.on("error", (err) => {
+  process.stderr.write(
+    \`{"error":{"kind":"fake","message":\${JSON.stringify(err.message)},"hint":""}}\\n\`,
+  );
+  process.exit(2);
+});
+socket.on("close", () => {
+  const res = result ?? { stdout: "", stderr: "", code: 2 };
+  process.stdout.write(res.stdout);
+  process.stderr.write(res.stderr);
+  process.exitCode = res.code;
+});
+socket.write(\`\${JSON.stringify(req)}\\n\`);
+`;
