@@ -2,6 +2,14 @@
 All notable changes to this project will be documented in this file. See [conventional commits](https://www.conventionalcommits.org/) for commit guidelines.
 
 - - -
+## v0.3.3 - 2027-01-02
+#### Bug Fixes
+- (**bridge**) publish session.loaded before pumping initial shepherd events - (122fd08) - Jacob Alheid
+- (**bridge**) sync shepherd watcher snapshot before reporting idle - (21447c1) - Jacob Alheid
+- (**shepherd**) skip late advisor calls and cut CI fake startup cost - (bc5e236) - Jacob Alheid
+
+- - -
+
 ## v0.3.2 - 2027-01-01
 #### Bug Fixes
 - (**shepherd**) preserve idle transitions and wake waits across transports - (694b384) - Jacob Alheid
