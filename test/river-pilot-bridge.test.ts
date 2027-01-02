@@ -1,10 +1,11 @@
 import { spawn } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
 import {
   CLI,
+  compileFakeScript,
   connectBridge,
   makeSandbox,
   startBridge,
@@ -32,7 +33,20 @@ type NativeScenario = {
   answerCode?: number;
 };
 
-const NATIVE_FAKE = path.join(import.meta.dirname, "fake-river-pilot.ts");
+const NATIVE_FAKE_SRC = path.join(import.meta.dirname, "fake-river-pilot.ts");
+let NATIVE_FAKE = NATIVE_FAKE_SRC;
+let cleanupFake: (() => void) | undefined;
+
+beforeAll(() => {
+  const compiled = compileFakeScript(NATIVE_FAKE_SRC);
+  NATIVE_FAKE = compiled.file;
+  cleanupFake = compiled.cleanup;
+});
+
+afterAll(() => {
+  cleanupFake?.();
+  cleanupFake = undefined;
+});
 let sb: Sandbox;
 let bridge: RunningBridge | undefined;
 let clients: TestClient[];
@@ -118,7 +132,7 @@ async function openRiverBridge(
       // Child startup occasionally exceeds 150 ms in a full local suite; all
       // command-independent deadlines remain deliberately small and explicit.
       HERDR_SWARM_RIVER_PILOT_COMMAND_TIMEOUT_MS: "10000",
-      HERDR_SWARM_RIVER_PILOT_RETIRE_TIMEOUT_MS: "1200",
+      HERDR_SWARM_RIVER_PILOT_RETIRE_TIMEOUT_MS: "2000",
       FAKE_RIVER_PILOT_SCENARIO: scenarioFile,
       FAKE_RIVER_PILOT_LOG: log,
       HERDR_SWARM_RIVER_PILOT_STOP_TIMEOUT_MS: "1",

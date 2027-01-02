@@ -7,7 +7,9 @@
   `startBridge` and `connectBridge` (a real `herdr-swarm run` process and a
   socket client; `startBridge` with `tty` runs it on a pseudo-terminal
   through Python's `pty`, `PTY`, for the styled output and the `❯` mark),
-  `TestClient`. `CLI` is `src/cli.ts`, or the built
+  `compileFakeScript` (strips a standalone `.ts` fake CLI into a temporary
+  `.mjs` file once per suite so subprocess-heavy suites avoid per-spawn TS
+  parsing on 2-core CI), `TestClient`. `CLI` is `src/cli.ts`, or the built
   bundle with `HERDR_SWARM_TEST_BUNDLE=1` (CI sets it, after its Build
   step; run `script/build` first when setting it by hand).
 - `fake-agent.ts`: a scripted ACP agent over stdio. Its behaviour is set by

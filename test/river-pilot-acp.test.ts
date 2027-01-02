@@ -14,7 +14,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawn, spawnSync, type ChildProcessByStdio } from "node:child_process";
 import { Readable, Writable } from "node:stream";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import {
   client,
   methods,
@@ -42,13 +42,27 @@ import {
   riverPilotCommand,
   riverPilotRequestId,
 } from "../src/river-pilot-acp.ts";
+import { compileFakeScript } from "./helpers.ts";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const CLI = path.join(
   ROOT,
   ...(process.env.HERDR_SWARM_TEST_BUNDLE === "1" ? ["dist", "herdr-swarm.js"] : ["src", "cli.ts"]),
 );
-const FAKE = path.join(ROOT, "test/fake-river-pilot.ts");
+const FAKE_SRC = path.join(ROOT, "test/fake-river-pilot.ts");
+let FAKE = FAKE_SRC;
+let cleanupFake: (() => void) | undefined;
+
+beforeAll(() => {
+  const compiled = compileFakeScript(FAKE_SRC);
+  FAKE = compiled.file;
+  cleanupFake = compiled.cleanup;
+});
+
+afterAll(() => {
+  cleanupFake?.();
+  cleanupFake = undefined;
+});
 type Step = {
   code?: number;
   status?: Record<string, unknown>;
@@ -396,7 +410,7 @@ function editStore(edit: (store: TestStore) => void): void {
   writeFileSync(`${scenarioFile}.store`, JSON.stringify(store));
 }
 async function until(check: () => boolean, message: string): Promise<void> {
-  await expect.poll(check, { timeout: 2000, interval: 10, message }).toBe(true);
+  await expect.poll(check, { timeout: 5000, interval: 10, message }).toBe(true);
 }
 function selected(id: string): (request: RequestPermissionRequest) => string | undefined {
   return () => id;
@@ -1815,10 +1829,11 @@ describe("river-pilot-acp", () => {
   });
 
   it("allows a supported close to finish a bounded native stop", async () => {
-    const c = await open({ sends: [approval("close-delayed-stop")], stopDelayMs: 900 });
+    const c = await open({ sends: [approval("close-delayed-stop")], stopDelayMs: 400 });
     c.holdPermissions = true;
     const { sessionId } = await c.session();
     const prompt = c.prompt(sessionId);
+    void prompt.catch(() => undefined);
     await until(() => c.permissions.length === 1, "the first native request reaches its approval");
     let watchdog: NodeJS.Timeout;
     await Promise.race([

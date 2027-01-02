@@ -4,6 +4,8 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 
+import { transformSync } from "esbuild";
+
 import { oscReport } from "../src/osc.ts";
 
 const ROOT = path.resolve(import.meta.dirname, "..");
@@ -17,6 +19,22 @@ export const CLI =
     ? path.join(ROOT, "dist", "herdr-swarm.js")
     : path.join(ROOT, "src", "cli.ts");
 export const FAKE_AGENT = path.join(ROOT, "test", "fake-agent.ts");
+
+/**
+ * Strip a standalone TypeScript fake CLI into a temporary `.mjs` file once per
+ * suite so hundreds of subprocess spawns do not re-parse TypeScript on 2-core CI.
+ */
+export function compileFakeScript(srcFile: string): { file: string; cleanup: () => void } {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "herdr-fake-script-"));
+  const base = path.basename(srcFile, path.extname(srcFile));
+  const file = path.join(dir, `${base}.mjs`);
+  const { code } = transformSync(readFileSync(srcFile, "utf8"), {
+    loader: "ts",
+    format: "esm",
+  });
+  writeFileSync(file, code);
+  return { file, cleanup: () => rmSync(dir, { recursive: true, force: true }) };
+}
 
 export interface Sandbox {
   dir: string;

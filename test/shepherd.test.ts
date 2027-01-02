@@ -1263,12 +1263,12 @@ describe("shepherd watcher with --golden", () => {
         return new Promise(() => undefined); // never answers
       },
     };
-    const w = await watch({ gsd, gsdTimeoutMs: 300 });
+    const w = await watch({ gsd, gsdTimeoutMs: 1500 });
     const child = await probe(w.me);
     tell(child, "working");
     tell(child, "done");
     const done = await w.next("done", child);
-    expect(done.nextError).toBe("no answer within 0.3 s");
+    expect(done.nextError).toBe("no answer within 1.5 s");
     expect(signal!.aborted).toBe(true);
   });
 

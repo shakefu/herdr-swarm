@@ -1128,6 +1128,7 @@ export class Watcher {
     try {
       const work = (async () => {
         const info = { ...(await hcGet(t.member.terminal)), address: t.member.terminal };
+        if (abort.signal.aborted) return null;
         return gsd.next(info, screen, abort.signal);
       })();
       const ms = this.opts.gsdTimeoutMs ?? gsd.timeoutMs ?? GSD_TIMEOUT_MS;
