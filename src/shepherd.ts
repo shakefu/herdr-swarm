@@ -48,7 +48,12 @@ export const EVENT_REPLY_CAP = 4000;
 /** Waits between restarts of an `hc events` process; the last one repeats. */
 const BACKOFF_MS = [1000, 2000, 5000, 10_000];
 /** A created child's `joined` waits this long for its labels and first status report. */
-const JOIN_SETTLE_MS = 1000;
+const JOIN_SETTLE_MS = (() => {
+  const raw = process.env.HERDR_SWARM_JOIN_SETTLE_MS;
+  if (raw === undefined || raw === "") return 1000;
+  const ms = Number(raw);
+  return Number.isFinite(ms) && ms >= 0 ? ms : 1000;
+})();
 /** A working member's cleared status waits this long so a normal exit emits `exit` alone. */
 const CLEAR_SETTLE_MS = 250;
 const ENRICH_TIMEOUT_MS = 15_000;

@@ -344,7 +344,7 @@ const rule = "\u2500".repeat(40);
 const report = (state) => process.stdout.write("\\x1b]7501;state=" + state + ":app=claude-code\\x1b\\\\");
 const top = spec.name ? rule + " " + spec.name + " \u2500" : rule;
 const draw = () => process.stdout.write("\\n" + top + "\\n\u276f " + box + "\\n" + rule + "\\n  footer\\n");
-report("done");
+report(spec.initialState ?? "done");
 draw();
 process.stdin.on("data", (d) => {
   for (const ch of d.toString("utf8")) {
@@ -374,8 +374,13 @@ process.stdin.on("data", (d) => {
  * The argv of an `INPUT_BOX` program whose box starts with `box`, a
  * suggestion when `ghost`, its top rule carrying `name` when given.
  */
-export function inputBoxArgv(box = "", ghost = false, name?: string): string[] {
-  return [process.execPath, "-e", INPUT_BOX, JSON.stringify({ box, ghost, name })];
+export function inputBoxArgv(
+  box = "",
+  ghost = false,
+  name?: string,
+  initialState = "done",
+): string[] {
+  return [process.execPath, "-e", INPUT_BOX, JSON.stringify({ box, ghost, name, initialState })];
 }
 
 /** One question of a `MENU` dialog. */
