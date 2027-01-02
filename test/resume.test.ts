@@ -1,12 +1,13 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { readFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   CLI,
   connectBridge,
   makeSandbox,
+  sleep,
   startBridge,
   type RunningBridge,
   type Sandbox,
@@ -205,6 +206,73 @@ describe("native ACP history", () => {
     const after = (await c.call("state")) as State;
     expect(after.lastStopReason).toBe("end_turn");
     expect(after.error).toBeNull();
+    await c.call("close");
+    c.end();
+    await bridge.exited;
+  });
+
+  it("publishes session.loaded before a resumed shepherd runs its initial member turn", async () => {
+    const shep = (await fake.run([process.execPath, "-e", "setInterval(() => {}, 1000)"]))
+      .address as string;
+    const kid = (
+      await fake.run(
+        [
+          process.execPath,
+          "-e",
+          'process.stdout.write("\\x1b]7501;state=idle:app=probe\\x1b\\\\"); setInterval(() => {}, 1000)',
+        ],
+        ["--no-notify"],
+        shep,
+      )
+    ).address as string;
+    for (let i = 0; i < 100 && fake.get(kid)?.status?.state !== "idle"; i++) await sleep(20);
+
+    // Delay the adopted-label stream so the child stream's snapshot arrives while startWatcher waits.
+    const delayedDir = path.join(sb.dir, "delayed-hc");
+    mkdirSync(delayedDir, { recursive: true });
+    const wrapper = path.join(delayedDir, "hc");
+    writeFileSync(
+      wrapper,
+      [
+        "#!/bin/sh",
+        'case " $* " in *" events "*--label*) sleep 0.3 ;; esac',
+        `exec "${path.join(fake.binDir, "hc")}" "$@"`,
+        "",
+      ].join("\n"),
+    );
+    chmodSync(wrapper, 0o755);
+
+    bridge = await startBridge(
+      sb,
+      ["--resume", "fake-session-1", "--permissions", "parent", "--shepherd"],
+      {
+        HC_TERMINAL_ID: shep,
+        HC_TERMINAL_SOCKET: fake.socketPath,
+        HC_SCOPE: "fake",
+        FAKE_LOAD_DELAY_MS: "200",
+        PATH: `${delayedDir}${path.delimiter}${sb.env.PATH ?? ""}`,
+      },
+    );
+    const { c } = await connectBridge(bridge);
+    await c.notification("turn.end", (p: { turn: number }) => p.turn === 3);
+    const methods = c.received.map((m) => m.method).filter(Boolean);
+    expect(methods.indexOf("session.loaded")).toBeGreaterThanOrEqual(0);
+    expect(methods.indexOf("session.loaded")).toBeLessThan(methods.indexOf("turn.start"));
+
+    const after = (await c.call("state")) as State;
+    expect(after.turn).toBe(3);
+    expect(
+      after.transcript
+        .filter((e) => e.turn === 3 && e.role === "user")
+        .map((e) => e.text)
+        .join(""),
+    ).toContain(`<event type="joined" terminal="${kid}" agent="probe"`);
+    expect(
+      after.transcript
+        .filter((e) => e.turn === 3 && e.role === "agent")
+        .map((e) => e.text)
+        .join(""),
+    ).toBe("pong");
     await c.call("close");
     c.end();
     await bridge.exited;

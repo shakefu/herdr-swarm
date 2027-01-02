@@ -279,7 +279,9 @@ export async function startBridge(
   try {
     // On a pseudo-terminal the bridge is the wrapper's child, with a pid of its own.
     const dir = path.join(sb.home, ".herdr", "swarm");
-    const file = tty ? readdirSync(dir).find((f) => f.endsWith(".token")) : `${child.pid}.token`;
+    const file = tty
+      ? readdirSync(dir).find((f) => f.endsWith(".token"))
+      : `${env.HC_TERMINAL_ID ?? child.pid}.token`;
     token = readFileSync(path.join(dir, file ?? ""), "utf8");
   } catch {
     /* a bridge whose agent failed at once has already exited and removed it */

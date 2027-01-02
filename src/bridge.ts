@@ -219,6 +219,7 @@ export class Bridge {
   private child: ChildProcess | null = null;
   private conn: ClientConnection | null = null;
   private sessionId: string | null = null;
+  private ready = false;
   private supportsClose = false;
   /** Explicitly negotiated: a native request still needs a cancellation fence. */
   private cancelAfterPrompt = false;
@@ -379,8 +380,6 @@ export class Bridge {
     // (it rejected the pending request, which startAgent may have swallowed): the
     // session must not be reported idle or pumped on the way out.
     if (this.closing) return;
-    await this.startWatcher();
-    if (this.closing) return;
     if (this.opts.resume) {
       // Replay is a completed historical snapshot, not an active prompt.
       this.server.broadcast("session.loaded", { state: this.snapshot() } satisfies SessionLoaded);
@@ -388,6 +387,9 @@ export class Bridge {
       this.postLoadUpdates = null;
       for (const item of trailing) this.onUpdate(item.update, item.sessionId);
     }
+    await this.startWatcher();
+    if (this.closing) return;
+    this.ready = true;
     if (!this.running) this.report({ state: "idle" });
     this.pump();
   }
@@ -914,7 +916,7 @@ export class Bridge {
   }
 
   private pump(): void {
-    if (this.running || this.closing || !this.sessionId || !this.conn) return;
+    if (!this.ready || this.running || this.closing || !this.sessionId || !this.conn) return;
     // Prompts first: events are delivered only once nothing is queued.
     const next = this.queue.shift() ?? this.flushEvents();
     if (!next) {
