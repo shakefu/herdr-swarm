@@ -132,7 +132,7 @@ async function bridge(
 
 /** A shepherd bridge in its own terminal (a plain one with `flags` ""), and a client on its socket. */
 async function shepherd(env: Record<string, string> = {}, flags = "--shepherd"): Promise<Shepherd> {
-  const me = await bridge(env, flags);
+  const me = await bridge({ HERDR_SWARM_JOIN_SETTLE_MS: "5000", ...env }, flags);
   const port = Number(fake.get(me)!.labels["herdr.swarm.port"]);
   const token = readFileSync(path.join(fake.home, ".herdr", "swarm", `${me}.token`), "utf8");
   const c = new TestClient();
@@ -1321,8 +1321,14 @@ describe("golden mode", () => {
     const busy = `process.stdout.write("\\x1b]7501;state=working:app=claude-code\\x1b\\\\"); setInterval(() => {}, 1e6);`;
     const sibling = (await fake.run([process.execPath, "-e", busy], ["--no-notify", "--cwd", repo]))
       .address as string;
-    const member = (await fake.run(inputBoxArgv(), ["--no-notify", "--cwd", repo], s.me))
-      .address as string;
+    const member = (
+      await fake.run(
+        inputBoxArgv("", false, undefined, "idle"),
+        ["--no-notify", "--cwd", repo],
+        s.me,
+      )
+    ).address as string;
+    await until(() => fake.get(member)?.status?.state === "idle", `${member} to be ready`);
     await delivered(s, 1); // joined
     await fake.cli(["send", member, "--", "go"]);
     // The hold reaches the agent, as a done's answer that was not acted on.
@@ -1360,8 +1366,14 @@ describe("golden mode", () => {
     const s = await shepherd({ FAKE_ECHO: "1" }, "--shepherd --gsd --golden");
     // hello says how it runs: the console marks a golden shepherd.
     expect(s.hello.bridge).toMatchObject({ gsd: true, golden: true, triage: null });
-    const member = (await fake.run(inputBoxArgv(), ["--no-notify", "--cwd", repo], s.me))
-      .address as string;
+    const member = (
+      await fake.run(
+        inputBoxArgv("", false, undefined, "idle"),
+        ["--no-notify", "--cwd", repo],
+        s.me,
+      )
+    ).address as string;
+    await until(() => fake.get(member)?.status?.state === "idle", `${member} to be ready`);
     await delivered(s, 1); // joined
     const turnsBefore = s.starts().length;
     // A turn of its own (the person typed one), then golden mode carries on.

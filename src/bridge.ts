@@ -379,7 +379,8 @@ export class Bridge {
     // (it rejected the pending request, which startAgent may have swallowed): the
     // session must not be reported idle or pumped on the way out.
     if (this.closing) return;
-    this.startWatcher();
+    await this.startWatcher();
+    if (this.closing) return;
     if (this.opts.resume) {
       // Replay is a completed historical snapshot, not an active prompt.
       this.server.broadcast("session.loaded", { state: this.snapshot() } satisfies SessionLoaded);
@@ -1088,8 +1089,8 @@ export class Bridge {
 
   // ---- shepherd -----------------------------------------------------------
 
-  /** Follow the members once the session accepts prompts. */
-  private startWatcher(): void {
+  /** Follow the members once the session accepts prompts; wait briefly for the initial snapshot. */
+  private async startWatcher(): Promise<void> {
     if (!this.shepherd || !this.terminalId) return;
     const caps = new Caps();
     this.watcher = new Watcher(this.terminalId, {
@@ -1098,6 +1099,7 @@ export class Bridge {
       ...(this.opts.gsd ? { gsd: this.gsdAdvisor(caps) } : {}),
     });
     this.watcher.start();
+    await withTimeout(this.watcher.ready(), 3000).catch(() => undefined);
   }
 
   /** `--gsd`: the rules' suggestion; with `--golden` they act on it too. */
